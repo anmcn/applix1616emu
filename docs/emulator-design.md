@@ -128,13 +128,25 @@ not modelled: the emulator answers the byte protocol that the OS driver
   `--hd1` (units 2 and 3, `/h0` and `/h1`). An image is a flat file of 1 KB
   logical blocks; the floppy collection's `.raw` files (819,200 bytes, 800
   blocks) load as they are, once unzipped.
-- The card answers at `$FFFFC0`-`$FFFFDF` (odd lane) only when an image is
-  given. Without one the OS's presence probe takes a bus error and no disk
+- The card answers at `$FFFFC0`-`$FFFFDF` (odd lane) only when at least one
+  unit is given, as an image or as `empty` (the card fitted, nothing in that
+  unit). Without one the OS's presence probe takes a bus error and no disk
   devices are installed, as on a machine without the card.
+- Images larger than 65,536 blocks are cut to that size with a warning: block
+  numbers are 16 bits in the card protocol and in the root block.
 - Writes go straight to the image file. An image without write permission is
   attached read only and writes fail with "Write Protected".
-- The card reports ROM version `$22` (V2.2), so the OS also probes `/h0` and
-  `/h1` and prints "Cannot read root block" for each one that is absent.
+- The card reports ROM version `$22` (V2.2), so the OS installs `/h0` and
+  `/h1` as well. The V4.5a ROM installs them without reading their root blocks
+  (unlike `ssdd_init()` in `ksrc/ssrom/ssdddvr.c`, which probes them first).
+- Start-up pause: `mon.c` looks for `mrdrivers` on each device and retries
+  `/h0` ten times, one second apart, while it gives an I/O error (time for a
+  drive to spin up). With `/h0` absent or empty every boot pauses about 10 s;
+  with switch 2 open (input port bit 6) `/h0` is searched twice, about 20 s.
+  Expected to match a real V2.2 card without a disk; not checked on hardware.
+- Console: switch 2 (input port bit 6) moves the console to serial A only when
+  no disk controller is present (`mon.c`, `if (!ssddvers) set_io(1)`). With
+  the card fitted the console stays on the video display.
 - Bytes from the card are queued at once: RXRDY is set while the queue holds
   data, TXRDY is always set, and the card never interrupts the 68000.
 - Emulated commands: block read and write, error message, flush, get and send
@@ -155,6 +167,36 @@ eight blocks, and the file reads back after a fresh boot. The sign-on program
 (`signonold`) reads the video page at `$178000` and so needs `--ram-exp 1`;
 without expansion RAM it takes a bus error, which matches an unexpanded
 machine (manual section 4, "RAMs": nothing answers at `$100000`).
+
+#### Changing disks while running
+
+`--control PATH` opens a Unix socket (mode 0600, owner only) and
+`tools/emu1616ctl` sends it one command per connection: `status`, `insert
+UNIT PATH`, `eject UNIT`, `reset [cold]` and `type TEXT`. The reply starts
+with `ok` or `error:`. The tool sends absolute paths, because the emulator may
+run in another directory; it reads the socket from `-s PATH` or
+`$EMU1616_CONTROL`. `src/control.c` polls the socket once per emulated frame,
+so commands run between instructions without locks.
+
+- A floppy change (`fd0`, `fd1`) takes effect at once. The OS needs no
+  signal: after about 2 s idle (`BDTIMEOUT` in `blockio.c`) it re-reads the
+  root block and compares its random number and date, so a new disk is seen
+  at the next access. A change made while the old disk still has an unwritten
+  bitmap gives the OS's own "Device swapped, write still pending!" warning.
+- A hard disk change (`hd0`, `hd1`) is held until `reset cold`. The OS reads
+  the bitmap of a fixed disk only at start-up (SCSI supplement, section 2),
+  and a warm reset does not install the drivers again, so a live change would
+  leave the OS working from the old disk's bitmap.
+- A change waits while the card is in the middle of a command, so a block
+  transfer never spans two images.
+- `reset cold` clears RAM and the CRTC, which makes the OS do a level 0 start;
+  `reset` is the reset button (F11).
+- `type` queues keystrokes like `--keys`. With the card fitted the console is
+  on the video display, so scripts redirect output to serial A (`dir /f0 >sa:
+  }sa:`); `tests/control_test.py` works this way.
+- The socket path is refused if it is a live socket or a file of another
+  kind; a socket left by an emulator that has exited is replaced. The socket
+  file is removed at exit.
 
 ## Phases
 
@@ -194,8 +236,9 @@ Findings that differ from, or are missing in, the hardware manual:
 - On-board RAM appears twice in its 1 MB slot (19 address lines). The RAM sizing
   code in `as.as` relies on it to detect the absence of a 1 MB expansion.
 - Input port: bit 7 is the run/test switch (1 = run), bit 6 sends the console to
-  SCC channel A when set, bits 5 and 4 set the RAM disk size. The default is
-  `$B0` (run, video console, 24 KB RAM disk). `--dip` changes it.
+  SCC channel A when set and no disk controller is fitted, bits 5 and 4 set the
+  RAM disk size. The default is `$B0` (run, video console, 24 KB RAM disk).
+  `--dip` changes it.
 - 320 mode: the even pixel is the high nibble. 640 mode: leftmost pixel in the
   top two bits. Scan lines of a character row are interleaved in 8 KB banks.
 

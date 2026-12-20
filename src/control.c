@@ -1,0 +1,187 @@
+/* Control socket: change disk images and reset a running emulator.
+ *
+ * --control PATH opens a Unix stream socket at PATH (mode 0600). A client
+ * connects, sends one command line and reads the reply until the emulator
+ * closes the connection. The reply's first line is "ok" or "error: REASON";
+ * more lines may follow. tools/emu1616ctl is the client.
+ *
+ * Commands:
+ *   status                 emulated time and each SSDCC unit
+ *   insert UNIT PATH       UNIT is fd0, fd1, hd0 or hd1; PATH should be absolute
+ *   eject UNIT
+ *   reset [cold]           reset button, or power cycle (clears RAM)
+ *   type TEXT              type on the keyboard; \n is Return, \\ a backslash
+ *   help
+ *
+ * The socket is polled once per emulated frame from the main loop, so commands
+ * run between instructions with no locking. A disk change waits while the card
+ * is in the middle of a command, so a block transfer never spans two images. */
+#define _GNU_SOURCE /* accept4 */
+#include "emu.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#define MAXCLIENTS 4
+#define LINEMAX 1024
+
+static int lfd = -1;
+static char sock_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+static struct client {
+    int fd; /* -1 = free */
+    char buf[LINEMAX];
+    size_t len;
+} clients[MAXCLIENTS] = {[0 ... MAXCLIENTS - 1] = {.fd = -1}};
+
+bool control_open(const char *path)
+{
+    struct sockaddr_un sa = {.sun_family = AF_UNIX};
+    if (strlen(path) >= sizeof sa.sun_path) { fprintf(stderr, "--control: path too long\n"); return false; }
+    strcpy(sa.sun_path, path);
+
+    /* A socket left by an emulator that has gone may be replaced; a live one or any other file may not. */
+    struct stat st;
+    if (lstat(path, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode)) { fprintf(stderr, "--control: %s exists and is not a socket\n", path); return false; }
+        int t = socket(AF_UNIX, SOCK_STREAM, 0);
+        bool live = t >= 0 && connect(t, (struct sockaddr *)&sa, sizeof sa) == 0;
+        if (t >= 0) close(t);
+        if (live) { fprintf(stderr, "--control: another emulator is listening on %s\n", path); return false; }
+        unlink(path);
+    }
+    lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (lfd < 0) { perror("--control: socket"); return false; }
+    mode_t old = umask(077); /* owner only: the socket can change disks and reset the machine */
+    int r = bind(lfd, (struct sockaddr *)&sa, sizeof sa);
+    umask(old);
+    if (r < 0 || listen(lfd, MAXCLIENTS) < 0) {
+        fprintf(stderr, "--control: %s: %s\n", path, strerror(errno));
+        close(lfd);
+        lfd = -1;
+        return false;
+    }
+    strcpy(sock_path, path);
+    fprintf(stderr, "control socket: %s\n", path);
+    return true;
+}
+
+void control_close(void)
+{
+    if (lfd < 0) return;
+    for (int i = 0; i < MAXCLIENTS; i++)
+        if (clients[i].fd >= 0) close(clients[i].fd);
+    close(lfd);
+    unlink(sock_path);
+    lfd = -1;
+}
+
+static void reply(struct client *c, const char *text)
+{
+    /* Replies are short; the socket buffer takes them whole. */
+    size_t n = strlen(text);
+    while (n) {
+        ssize_t w = write(c->fd, text, n);
+        if (w <= 0) break;
+        text += w;
+        n -= (size_t)w;
+    }
+    close(c->fd);
+    c->fd = -1;
+    c->len = 0;
+}
+
+/* Returns false if the command must wait (card busy). */
+static bool run_command(struct client *c, char *line)
+{
+    char out[2048], msg[600];
+    char *verb = strtok(line, " \t");
+    char *unit = verb ? strtok(NULL, " \t") : NULL;
+    char *rest = unit ? strtok(NULL, "") : NULL; /* the path may contain spaces */
+    while (rest && (*rest == ' ' || *rest == '\t')) rest++;
+
+    if (!verb || !strcmp(verb, "help")) {
+        reply(c, "ok\nstatus\ninsert fd0|fd1|hd0|hd1 PATH\neject fd0|fd1|hd0|hd1\nreset [cold]\ntype TEXT\n");
+    } else if (!strcmp(verb, "status")) {
+        int n = snprintf(out, sizeof out, "ok\ntime: %.3f s\nkeys queued: %zu\n", (double)emu_now() / CPU_HZ,
+                         emu_keys_queued());
+        ssdcc_status(out + n, sizeof out - (size_t)n);
+        reply(c, out);
+    } else if (!strcmp(verb, "insert") || !strcmp(verb, "eject")) {
+        bool ins = verb[0] == 'i';
+        int u = unit ? ssdcc_unit_number(unit) : -1;
+        if (u < 0) { reply(c, "error: unit must be fd0, fd1, hd0 or hd1\n"); return true; }
+        if (ins && (!rest || !*rest)) { reply(c, "error: insert needs a path\n"); return true; }
+        if (!ins && rest && *rest) { reply(c, "error: eject takes only a unit\n"); return true; }
+        if (ssdcc_busy()) return false;
+        bool ok = ssdcc_change(u, ins ? rest : NULL, msg, sizeof msg);
+        snprintf(out, sizeof out, ok ? "ok\n%s\n" : "error: %s\n", msg);
+        reply(c, out);
+    } else if (!strcmp(verb, "type")) {
+        /* Everything after "type " is the text, spaces included. */
+        const char *text = c->buf + 5;
+        if (strncmp(c->buf, "type ", 5)) { reply(c, "error: type needs text\n"); return true; }
+        char t[LINEMAX];
+        size_t n = strcspn(text, "\r\n");
+        memcpy(t, text, n);
+        t[n] = 0;
+        reply(c, emu_type(t) ? "ok\n" : "error: keyboard buffer full\n");
+    } else if (!strcmp(verb, "reset")) {
+        bool cold = unit && !strcmp(unit, "cold");
+        if (unit && !cold) { reply(c, "error: reset takes \"cold\" or nothing\n"); return true; }
+        emu_request_reset(cold);
+        reply(c, cold ? "ok\ncold reset\n" : "ok\nwarm reset\n");
+    } else {
+        snprintf(out, sizeof out, "error: unknown command \"%.100s\" (try help)\n", verb);
+        reply(c, out);
+    }
+    return true;
+}
+
+void control_poll(void)
+{
+    if (lfd < 0) return;
+    for (;;) {
+        int fd = accept4(lfd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd < 0) break;
+        struct client *c = NULL;
+        for (int i = 0; i < MAXCLIENTS; i++)
+            if (clients[i].fd < 0) { c = &clients[i]; break; }
+        if (!c) {
+            static const char busy[] = "error: too many connections\n";
+            if (write(fd, busy, sizeof busy - 1) < 0) { /* nothing more to do */ }
+            close(fd);
+            continue;
+        }
+        c->fd = fd;
+        c->len = 0;
+    }
+    for (int i = 0; i < MAXCLIENTS; i++) {
+        struct client *c = &clients[i];
+        if (c->fd < 0) continue;
+        char *nl = memchr(c->buf, '\n', c->len);
+        if (!nl) {
+            ssize_t r = read(c->fd, c->buf + c->len, sizeof c->buf - 1 - c->len);
+            if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+                close(c->fd);
+                c->fd = -1;
+                continue;
+            }
+            if (r > 0) c->len += (size_t)r;
+            nl = memchr(c->buf, '\n', c->len);
+            if (!nl && c->len >= sizeof c->buf - 1) { reply(c, "error: line too long\n"); continue; }
+            if (!nl) continue;
+        }
+        char line[LINEMAX];
+        size_t n = (size_t)(nl - c->buf);
+        memcpy(line, c->buf, n);
+        line[n] = 0;
+        if (n && line[n - 1] == '\r') line[n - 1] = 0;
+        if (!run_command(c, line)) continue; /* card busy: try again next frame, line kept */
+    }
+}

@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Send one command to a running Applix 1616 emulator's control socket.
+
+usage: emu1616ctl [-s SOCKET] COMMAND [ARGS...]
+
+  status                    emulated time and the SSDCC units
+  insert fd0|fd1|hd0|hd1 IMAGE
+  eject fd0|fd1|hd0|hd1
+  reset [cold]
+  type TEXT                 \n is Return, \\ a backslash
+  help
+
+SOCKET is the emulator's --control PATH; it defaults to $EMU1616_CONTROL.
+A floppy change takes effect at once. A hard disk change waits for
+"reset cold". Exit status: 0 ok, 1 the emulator refused, 2 usage or
+connection error.
+"""
+import os
+import socket
+import sys
+
+
+def main(argv):
+    sock = os.environ.get("EMU1616_CONTROL")
+    args = argv[1:]
+    if len(args) >= 2 and args[0] in ("-s", "--socket"):
+        sock, args = args[1], args[2:]
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    if not sock:
+        print("emu1616ctl: no socket (use -s PATH or set EMU1616_CONTROL)", file=sys.stderr)
+        return 2
+    if args[0] == "insert" and len(args) >= 3:
+        # The emulator may run in another directory: send an absolute path.
+        args = args[:2] + [os.path.abspath(" ".join(args[2:]))]
+    line = " ".join(args)
+    if "\n" in line:
+        print("emu1616ctl: newline in arguments", file=sys.stderr)
+        return 2
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(10)
+            s.connect(sock)
+            s.sendall(line.encode() + b"\n")
+            reply = b""
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                reply += chunk
+    except OSError as e:
+        print(f"emu1616ctl: {sock}: {e}", file=sys.stderr)
+        return 2
+    text = reply.decode(errors="replace")
+    first, _, rest = text.partition("\n")
+    if first == "ok":
+        sys.stdout.write(rest)
+        return 0
+    sys.stderr.write(text if text else "emu1616ctl: no reply\n")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

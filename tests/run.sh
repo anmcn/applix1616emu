@@ -88,3 +88,24 @@ if [ -f "$ZIP" ] && command -v unzip >/dev/null; then
 else
     echo "skip SSDCC floppy tests ($ZIP not present)"
 fi
+
+# 5. Control socket (tools/emu1616ctl): insert, swap and eject a floppy on a
+# running machine, and a hard disk change held until a cold reset.
+ZIP13=software/Collection_A/applix_a0013.zip
+if [ -f "$ZIP" ] && [ -f "$ZIP13" ] && command -v unzip >/dev/null; then
+    unzip -q -o "$ZIP13" -d "$T"
+    chmod 444 "$T/applix_a0013/applix_a0013.raw"
+    PORT=$((20000 + ($$ + 1) % 20000))
+    timeout 120 $EMU --headless --serial-a "tcp:$PORT" --fd0 empty --hd0 empty --control "$T/ctl" \
+        --seconds 100000 >"$T/ctl.log" 2>&1 &
+    EPID=$!
+    rc=0
+    timeout 100 python3 tests/control_test.py "$PORT" "$T/ctl" "$IMG" "$T/applix_a0013/applix_a0013.raw" || rc=$?
+    kill $EPID 2>/dev/null || true
+    wait $EPID 2>/dev/null || true
+    [ "$rc" -eq 0 ] || { echo "FAIL control socket (status $rc)"; exit 1; }
+    [ ! -e "$T/ctl" ] || { echo "FAIL control socket: socket file left behind"; exit 1; }
+    echo "ok   control socket: floppy insert, swap and eject; hard disk at cold reset"
+else
+    echo "skip control socket test ($ZIP or $ZIP13 not present)"
+fi

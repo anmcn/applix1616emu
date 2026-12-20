@@ -15,19 +15,25 @@
  *   +12 COMMAND   bit 7 set if the Z80 sent a command (never, here)
  *   +16 CMND      write: start a command
  * The card answers immediately, so the driver's timeouts never run out.
- * See docs/emulator-design.md, "SSDCC disk controller". */
+ *
+ * Images can be changed while running (control socket). A floppy change takes
+ * effect at once; the OS notices it by itself. A SCSI disk change is held until
+ * the next cold reset, because the OS sizes and reads a fixed disk only when it
+ * starts. See docs/emulator-design.md, "SSDCC disk controller". */
 #include "emu.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #define BLK 1024
 #define NUNITS 4
-#define VERSION 0x22 /* SSDCC ROM V2.2: >= 0x20, so the OS probes /h0 and /h1 */
+#define MAXBLOCKS 65536u /* block numbers are 16 bits on the wire and in the root block */
+#define VERSION 0x22     /* SSDCC ROM V2.2: >= 0x20, so the OS probes /h0 and /h1 */
 
 /* Commands (ksrc/include/ssdd.h) */
 enum {
@@ -48,12 +54,19 @@ static const char *const errtext[] = {
     [E_SCSI] = "SCSI ID 0 is not responding",
 };
 
-static struct unit {
-    int fd;
+struct image {
+    int fd; /* -1 = no image */
     bool ro;
     u32 nblocks;
-    const char *path;
-} units[NUNITS] = {{.fd = -1}, {.fd = -1}, {.fd = -1}, {.fd = -1}};
+    char *path;
+};
+
+static struct unit {
+    struct image img;
+    bool pending;          /* SCSI unit: a change waits for the next cold reset */
+    struct image next;     /* the change (fd -1 = eject) */
+    u32 reads, writes;
+} units[NUNITS] = {[0 ... NUNITS - 1] = {.img.fd = -1, .next.fd = -1}};
 static bool present;
 
 /* Bytes waiting for the 68000 */
@@ -62,37 +75,140 @@ static int outlen, outpos;
 static u8 last_out = 0xFF;
 
 /* Command being received */
-static int cmd;       /* 0 = idle */
-static int argn;      /* bytes received for it */
+static int cmd;  /* 0 = idle */
+static int argn; /* bytes received for it */
 static u8 args[4];
 static u8 wbuf[BLK];
-static u32 nreads, nwrites;
+
+static const char *const unitname[NUNITS] = {"fd0", "fd1", "hd0", "hd1"};
+
+int ssdcc_unit_number(const char *name)
+{
+    for (int i = 0; i < NUNITS; i++)
+        if (!strcmp(name, unitname[i])) return i;
+    return -1;
+}
+
+static void image_close(struct image *im)
+{
+    if (im->fd >= 0) close(im->fd);
+    free(im->path);
+    *im = (struct image){.fd = -1};
+}
+
+/* Open an image file. Fails with a message in err; *im is untouched then. */
+static bool image_open(struct image *im, const char *path, char *err, size_t errlen)
+{
+    bool ro = false;
+    int fd = open(path, O_RDWR);
+    if (fd < 0 && (errno == EACCES || errno == EROFS)) {
+        fd = open(path, O_RDONLY);
+        ro = true;
+    }
+    if (fd < 0) { snprintf(err, errlen, "%s: %s", path, strerror(errno)); return false; }
+    struct stat st;
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size < BLK) {
+        snprintf(err, errlen, "%s: not a disk image (a regular file of at least 1 KB)", path);
+        close(fd);
+        return false;
+    }
+    u64 n = (u64)st.st_size / BLK;
+    if (n > MAXBLOCKS) {
+        fprintf(stderr, "warning: %s has %llu blocks; 1616/OS can reach only the first %u (64 MB)\n", path,
+                (unsigned long long)n, MAXBLOCKS);
+        n = MAXBLOCKS;
+    }
+    *im = (struct image){.fd = fd, .ro = ro, .nblocks = (u32)n, .path = strdup(path)};
+    return true;
+}
+
+static void image_describe(const struct image *im, char *buf, size_t len)
+{
+    if (im->fd < 0) snprintf(buf, len, "empty");
+    else snprintf(buf, len, "%s, %u blocks, %s", im->path, im->nblocks, im->ro ? "read only" : "read-write");
+}
 
 bool ssdcc_present(void) { return present; }
 
+/* Start-up: "empty" fits the card with nothing in that unit. */
 bool ssdcc_attach(int unit, const char *path)
 {
     struct unit *u = &units[unit];
-    u->fd = open(path, O_RDWR);
-    u->ro = false;
-    if (u->fd < 0 && (errno == EACCES || errno == EROFS)) {
-        u->fd = open(path, O_RDONLY);
-        u->ro = true;
+    present = true;
+    if (!strcmp(path, "empty")) {
+        image_close(&u->img);
+        return true;
     }
-    if (u->fd < 0) { fprintf(stderr, "%s: %s\n", path, strerror(errno)); return false; }
-    struct stat st;
-    if (fstat(u->fd, &st) < 0 || st.st_size < BLK) {
-        fprintf(stderr, "%s: not a disk image (under 1 KB)\n", path);
-        close(u->fd);
-        u->fd = -1;
+    char err[300], d[300];
+    struct image im;
+    if (!image_open(&im, path, err, sizeof err)) { fprintf(stderr, "%s\n", err); return false; }
+    image_close(&u->img);
+    u->img = im;
+    image_describe(&im, d, sizeof d);
+    fprintf(stderr, "ssdcc %s: %s\n", unitname[unit], d);
+    return true;
+}
+
+bool ssdcc_busy(void) { return cmd != 0; }
+
+/* Runtime change. path NULL = eject. Returns false with a reason in msg. */
+bool ssdcc_change(int unit, const char *path, char *msg, size_t len)
+{
+    if (!present) {
+        snprintf(msg, len, "no SSDCC card fitted (start with an image or \"empty\" for a unit, e.g. --fd0 empty)");
         return false;
     }
-    u->nblocks = (u32)(st.st_size / BLK);
-    u->path = path;
-    present = true;
-    fprintf(stderr, "ssdcc unit %d (%s%d): %s, %u blocks%s\n", unit, unit < 2 ? "/f" : "/h",
-            unit & 1, path, u->nblocks, u->ro ? ", read only" : "");
+    struct unit *u = &units[unit];
+    struct image im = {.fd = -1};
+    if (path && !image_open(&im, path, msg, len)) return false;
+    char d[300];
+    image_describe(&im, d, sizeof d);
+    if (unit < 2) {
+        image_close(&u->img);
+        u->img = im;
+        snprintf(msg, len, "%s: %s", unitname[unit], d);
+    } else {
+        if (u->pending) image_close(&u->next);
+        u->next = im;
+        u->pending = true;
+        snprintf(msg, len, "%s: %s at the next cold reset (\"reset cold\")", unitname[unit], d);
+    }
+    fprintf(stderr, "ssdcc %s\n", msg);
     return true;
+}
+
+void ssdcc_cold_reset(void)
+{
+    for (int i = 0; i < NUNITS; i++) {
+        struct unit *u = &units[i];
+        if (!u->pending) continue;
+        image_close(&u->img);
+        u->img = u->next;
+        u->next = (struct image){.fd = -1};
+        u->pending = false;
+        char d[300];
+        image_describe(&u->img, d, sizeof d);
+        fprintf(stderr, "ssdcc %s: %s\n", unitname[i], d);
+    }
+}
+
+/* One line per unit, for the control socket. */
+void ssdcc_status(char *buf, size_t len)
+{
+    size_t n = 0;
+    if (!present) { snprintf(buf, len, "ssdcc: not fitted\n"); return; }
+    for (int i = 0; i < NUNITS && n < len; i++) {
+        const struct unit *u = &units[i];
+        char d[300], p[320] = "";
+        image_describe(&u->img, d, sizeof d);
+        if (u->pending) {
+            char nd[300];
+            image_describe(&u->next, nd, sizeof nd);
+            snprintf(p, sizeof p, " (next cold reset: %s)", nd);
+        }
+        n += (size_t)snprintf(buf + n, len - n, "%s: %s; %u reads, %u writes%s\n", unitname[i], d, u->reads,
+                              u->writes, p);
+    }
 }
 
 static void out_reset(void) { outlen = outpos = 0; }
@@ -101,8 +217,8 @@ static void out_byte(u8 b) { if (outlen < (int)sizeof outq) outq[outlen++] = b; 
 static int check_unit(int n, u32 block)
 {
     if (n >= NUNITS) return E_UNIT;
-    if (units[n].fd < 0) return n < 2 ? E_NOREADY : E_SCSI;
-    if (block >= units[n].nblocks) return E_NOTFOUND;
+    if (units[n].img.fd < 0) return n < 2 ? E_NOREADY : E_SCSI;
+    if (block >= units[n].img.nblocks) return E_NOTFOUND;
     return E_OK;
 }
 
@@ -110,22 +226,22 @@ static void do_read(int n, u32 block)
 {
     int ec = check_unit(n, block);
     u8 buf[BLK];
-    if (ec == E_OK && pread(units[n].fd, buf, BLK, (off_t)block * BLK) != BLK) ec = E_NOTFOUND;
+    if (ec == E_OK && pread(units[n].img.fd, buf, BLK, (off_t)block * BLK) != BLK) ec = E_NOTFOUND;
     if (g_log_io) emu_log("SSDCC read unit %d block %u -> %d", n, block, ec);
     out_byte((u8)ec);
     if (ec == E_OK) {
         for (int i = 0; i < BLK; i++) out_byte(buf[i]);
-        nreads++;
+        units[n].reads++;
     }
 }
 
 static void do_write(int n, u32 block)
 {
     int ec = check_unit(n, block);
-    if (ec == E_OK && units[n].ro) ec = E_WPROT;
-    if (ec == E_OK && pwrite(units[n].fd, wbuf, BLK, (off_t)block * BLK) != BLK) ec = E_WPROT;
+    if (ec == E_OK && units[n].img.ro) ec = E_WPROT;
+    if (ec == E_OK && pwrite(units[n].img.fd, wbuf, BLK, (off_t)block * BLK) != BLK) ec = E_WPROT;
     if (g_log_io) emu_log("SSDCC write unit %d block %u -> %d", n, block, ec);
-    if (ec == E_OK) nwrites++;
+    if (ec == E_OK) units[n].writes++;
     out_byte((u8)ec);
 }
 
@@ -211,5 +327,8 @@ void ssdcc_reset(void)
 
 void ssdcc_report(void)
 {
-    if (present) fprintf(stderr, "ssdcc: %u block reads, %u block writes\n", nreads, nwrites);
+    if (!present) return;
+    u32 r = 0, w = 0;
+    for (int i = 0; i < NUNITS; i++) { r += units[i].reads; w += units[i].writes; }
+    fprintf(stderr, "ssdcc: %u block reads, %u block writes\n", r, w);
 }

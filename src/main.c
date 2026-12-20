@@ -21,6 +21,10 @@ static u64 base_cycles;
 static bool in_cpu;
 static volatile sig_atomic_t quit_flag;
 static bool stop_requested;
+static int reset_request; /* 1 = warm, 2 = cold, from the control socket */
+static int exp_megs;
+
+void emu_request_reset(bool cold) { reset_request = cold ? 2 : 1; }
 
 #define TRACE_MAX 4096
 static u32 trace_ring[TRACE_MAX];
@@ -61,6 +65,23 @@ static void type_service(u64 now)
     if (sh) via_key_push(0xAA);   /* left shift break */
     type_next = now + CPU_HZ / 25;
 }
+
+/* Queue text to type (control socket). "\n" is Return. False if the buffer is full. */
+bool emu_type(const char *s)
+{
+    if (type_pos >= type_len) type_pos = type_len = 0;
+    size_t n = type_len;
+    for (const char *p = s; *p; p++) {
+        if (n >= sizeof type_buf) return false;
+        if (p[0] == '\\' && p[1] == 'n') { type_buf[n++] = '\n'; p++; }
+        else if (p[0] == '\\' && p[1] == '\\') { type_buf[n++] = '\\'; p++; }
+        else type_buf[n++] = *p;
+    }
+    type_len = n;
+    return true;
+}
+
+size_t emu_keys_queued(void) { return type_len - type_pos; }
 
 u64 emu_now(void) { return base_cycles + (in_cpu ? (u64)m68k_cycles_run() : 0); }
 
@@ -120,6 +141,15 @@ static void warm_reset(void)
     m68k_pulse_reset();
 }
 
+/* Power cycle: RAM and the CRTC are cleared too, so the OS does a level 0 start. */
+static void cold_reset(void)
+{
+    bus_init(exp_megs);
+    crtc_reset();
+    ssdcc_cold_reset();
+    warm_reset();
+}
+
 static void on_signal(int s) { (void)s; quit_flag = 1; }
 
 static void print_regs(void)
@@ -157,6 +187,8 @@ static void usage(const char *a0)
             "  --fd0 IMG --fd1 IMG         floppy images for the SSDCC card (/f0, /f1; 1 KB blocks)\n"
             "  --hd0 IMG --hd1 IMG         SCSI disk images behind the SSDCC (/h0, /h1)\n"
             "                              images are written in place; make them read only to protect them\n"
+            "                              IMG \"empty\" fits the card with nothing in that unit\n"
+            "  --control PATH              control socket for disk changes and resets (tools/emu1616ctl)\n"
             "  --dip HEX                   input port switch bits (default b0: run mode, console on video)\n"
             "  --serial-a SPEC --serial-b SPEC   null | stdio | pty | tcp:PORT | file:PATH\n"
             "  --baud N                    serial character rate (0 = very fast)\n"
@@ -188,6 +220,7 @@ int main(int argc, char **argv)
     bool realtime = false, headless = false, gui = false, mute = false;
     int ep_fix = -1; /* -1 = default: on for the 68010 */
     const char *disk[4] = {NULL, NULL, NULL, NULL}; /* SSDCC units */
+    const char *ctlpath = NULL;
     const char *wavpath = NULL;
     unsigned long last_frame = 0;
     bool halted_exit = false;
@@ -223,6 +256,7 @@ int main(int argc, char **argv)
         else if (OPT("--fd1")) disk[1] = n;
         else if (OPT("--hd0")) disk[2] = n;
         else if (OPT("--hd1")) disk[3] = n;
+        else if (OPT("--control")) ctlpath = n;
         else if (OPT("--dip")) dip = (u8)strtoul(n, NULL, 16);
         else if (OPT("--serial-a")) sa = n;
         else if (OPT("--serial-b")) sb = n;
@@ -268,6 +302,7 @@ int main(int argc, char **argv)
     if (expmb < 0 || expmb > 4) { fprintf(stderr, "--ram-exp must be 0 to 4\n"); return 2; }
 
     bus_init(expmb);
+    exp_megs = expmb;
     bus_set_dip(dip);
     if (!bus_load_rom(roh, rol)) {
         fprintf(stderr, "cannot load ROMs %s %s\n", roh, rol);
@@ -280,6 +315,7 @@ int main(int argc, char **argv)
     }
     for (int u = 0; u < 4; u++)
         if (disk[u] && !ssdcc_attach(u, disk[u])) return 1;
+    if (ctlpath && !control_open(ctlpath)) return 1;
     serial_backend *ba = serial_open(sa), *bb = serial_open(sb);
     if (!ba || !bb) return 1;
     scc_attach(1, ba);
@@ -341,6 +377,12 @@ int main(int argc, char **argv)
             }
         if (crtc_frames() != last_frame) {
             last_frame = crtc_frames();
+            control_poll();
+            if (reset_request) {
+                if (reset_request == 2) cold_reset();
+                else warm_reset();
+                reset_request = 0;
+            }
             if (gui) {
                 bool rst, shot;
                 if (!gui_frame(&rst, &shot)) quit_flag = 1;
@@ -377,6 +419,7 @@ int main(int argc, char **argv)
         }
     if (dump && !video_write_ppm(dump)) fprintf(stderr, "cannot render display to %s\n", dump);
     ssdcc_report();
+    control_close();
     audio_shutdown();
     if (gui) gui_shutdown();
     serial_close(ba);

@@ -94,6 +94,19 @@ u8 ssdcc_read(u32 addr);
 void ssdcc_write(u32 addr, u8 v);
 void ssdcc_reset(void);
 void ssdcc_report(void);
+int ssdcc_unit_number(const char *name); /* "fd0".. "hd1" -> 0..3, else -1 */
+bool ssdcc_busy(void);       /* in the middle of a command */
+bool ssdcc_change(int unit, const char *path, char *msg, size_t len); /* path NULL = eject */
+void ssdcc_cold_reset(void); /* apply held SCSI disk changes */
+void ssdcc_status(char *buf, size_t len);
+
+/* ---- control.c ---- */
+bool control_open(const char *path);
+void control_poll(void);     /* once per frame */
+void control_close(void);
+void emu_request_reset(bool cold); /* main.c: acted on after the current slice */
+bool emu_type(const char *text);   /* main.c: queue keystrokes, "\n" = Return */
+size_t emu_keys_queued(void);
 
 /* ---- gui.c ---- */
 bool gui_init(void);
