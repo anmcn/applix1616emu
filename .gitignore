@@ -3,3 +3,4 @@ build/
 /*.png
 *.img
 *.o
+/software/disks/

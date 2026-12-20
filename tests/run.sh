@@ -67,7 +67,7 @@ wait $EPID 2>/dev/null || true
 # 4. SSDCC floppy (docs/emulator-design.md, "SSDCC disk controller"): boot the
 # A01 boot disk from /f0, list it, then copy a file and check the image changed.
 # Needs the disk collection, which is not in the repository; skipped without it.
-ZIP=software/Collection_A/applix_a0001.zip
+ZIP=software/microbee-mspp/Collection_A/applix_a0001.zip
 if [ -f "$ZIP" ] && command -v unzip >/dev/null; then
     unzip -q -o "$ZIP" -d "$T"
     IMG="$T/applix_a0001/applix_a0001.raw"
@@ -93,7 +93,7 @@ fi
 
 # 5. Control socket (tools/emu1616ctl): insert, swap and eject a floppy on a
 # running machine, and a hard disk change held until a cold reset.
-ZIP13=software/Collection_A/applix_a0013.zip
+ZIP13=software/microbee-mspp/Collection_A/applix_a0013.zip
 if [ -f "$ZIP" ] && [ -f "$ZIP13" ] && command -v unzip >/dev/null; then
     unzip -q -o "$ZIP13" -d "$T"
     chmod 444 "$T/applix_a0013/applix_a0013.raw"
@@ -110,4 +110,24 @@ if [ -f "$ZIP" ] && [ -f "$ZIP13" ] && command -v unzip >/dev/null; then
     echo "ok   control socket: floppy insert, swap and eject; hard disk at cold reset"
 else
     echo "skip control socket test ($ZIP or $ZIP13 not present)"
+fi
+
+# 6. Disk library tool (tools/disklib.py): import a collection into a scratch
+# library, then read files from an image and from a zip.
+COLL=software/microbee-mspp/Collection_A
+if [ -d "$COLL" ]; then
+    DL="python3 tools/disklib.py"
+    $DL import "$COLL" --lib "$T/lib" >/dev/null || { echo "FAIL disklib import"; exit 1; }
+    p=$($DL path a1 --lib "$T/lib")
+    [ -f "$p" ] && [ ! -w "$p" ] || { echo "FAIL disklib: a1 not a read-only image ($p)"; exit 1; }
+    $DL ls a001 --lib "$T/lib" | grep -q "145 1990-09-02 15:33:35 /autoexec.shell" ||
+        { echo "FAIL disklib ls: autoexec.shell entry"; exit 1; }
+    $DL get "$ZIP" /read.me - | grep -q "Regards" || { echo "FAIL disklib get from zip"; exit 1; }
+    $DL find 'beep.mrd' --lib "$T/lib" | grep -q "^a001 .*/SYS/BEEP.MRD" || { echo "FAIL disklib find"; exit 1; }
+    w=$($DL work a1 scratch --lib "$T/lib")
+    [ -w "$w" ] && cmp -s "$w" "$p" || { echo "FAIL disklib work copy"; exit 1; }
+    $DL check "$p" >/dev/null || { echo "FAIL disklib check"; exit 1; }
+    echo "ok   disk library: import, path, ls, get from zip, find, work copy, check"
+else
+    echo "skip disk library test ($COLL not present)"
 fi

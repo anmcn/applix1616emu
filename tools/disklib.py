@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""Applix 1616 disk image library and file system reader.
+
+Builds a library of read-only 1616/OS disk images from archives of zipped
+raw images, and lists, searches and extracts files from images without
+running the emulator. Python 3 standard library only.
+
+  disklib.py import SRC... [--lib DIR] [--prefix NAME=PFX]
+      Unzip every *.zip under SRC that holds a .raw image, check its md5 file
+      if present, and store it read-only in DIR as ID-title.raw. Titles come
+      from index files beside the zips (lines such as "A01<tab>Boot disk").
+      Writes DIR/INDEX.md and DIR/index.json. Existing images are kept.
+  disklib.py list [--lib DIR]              the catalogue
+  disklib.py path ID [--lib DIR]           path of an image, for --fd0 "$(...)"
+  disklib.py work ID [NAME] [--lib DIR]    writable copy in DIR/work/
+  disklib.py ls IMAGE [DIR] [-R]           list a directory
+  disklib.py find PATTERN [--lib DIR]      find files (glob, any case) on all disks
+  disklib.py get IMAGE PATH [OUT]          copy a file or directory tree out
+  disklib.py check IMAGE...                read every file; report damage
+
+IMAGE is a library ID (a01, b004, sw12), a .raw file, or a .zip holding one.
+DIR defaults to $APPLIX_DISKS, else software/disks under the repository.
+
+File system (1616/OS V4, ksrc/include/blkio.h and files.h): 1 KB blocks.
+Block 0 is the root block: seven big-endian words (nblocks, OS version,
+bitmap start, directory start, directory blocks, removable, boot block), a
+32-bit random number, then the root directory entry. A directory is a
+contiguous run of blocks of 64-byte entries. A file's entry points at a
+contiguous run of block-map blocks, each holding 512 block numbers; small
+V4.2 files may list their first four blocks in the entry instead.
+"""
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import struct
+import sys
+import zipfile
+
+BLK = 1024
+DIRENT = 64
+DIRECTORY, LINK, HASFFB, HIDDEN = 2, 64, 128, 256
+V4_2MAGIC = 0xD742
+MAXFFSIZE = 4 * BLK
+MONTHS = ["???", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_PREFIX = {"shareware": "sw"}
+
+
+class FsError(Exception):
+    pass
+
+
+# ---- file system ----
+
+class Entry:
+    def __init__(self, raw):
+        (name, date, self.uid, self.load, self.size, self.statbits, self.bmb, self.magic) = struct.unpack(
+            ">32s8sHIiHHH", raw[:56])
+        self.ffblocks = struct.unpack(">4H", raw[56:64])
+        self.name = name.split(b"\0", 1)[0].decode("latin-1")
+        self.date = date
+
+    @property
+    def is_dir(self):
+        return bool(self.statbits & DIRECTORY)
+
+    def date_text(self):
+        y, mo, d, h, mi, s = self.date[:6]  # never set: month 0, shown as is
+        return f"{1900 + y:04d}-{mo:02d}-{d:02d} {h:02d}:{mi:02d}:{s:02d}"
+
+    def attrs(self):
+        return "".join(c if self.statbits & b else "-" for c, b in
+                       (("d", DIRECTORY), ("l", LINK), ("L", 4), ("h", HIDDEN)))
+
+
+class Disk:
+    def __init__(self, data, name="image"):
+        if len(data) < BLK or len(data) % BLK:
+            raise FsError(f"{name}: size {len(data)} is not a whole number of 1 KB blocks")
+        self.data, self.name = data, name
+        (self.nblocks, self.osver, self.bitmapstart, self.dirstart, self.ndirblocks, self.removable,
+         self.bootblock, self.special) = struct.unpack(">7HI", data[:18])
+        self.root = Entry(data[18:18 + DIRENT])
+        if not self.root.is_dir or self.nblocks == 0 or self.nblocks * BLK > len(data):
+            raise FsError(f"{name}: no 1616/OS file system (root block not valid)")
+
+    @property
+    def volume(self):
+        return self.root.name.lstrip("/")
+
+    def block(self, n):
+        if not (0 < n < self.nblocks):
+            raise FsError(f"block {n} out of range (disk has {self.nblocks})")
+        return self.data[n * BLK:(n + 1) * BLK]
+
+    def entries(self, d):
+        """The used entries of directory entry d."""
+        out = []
+        for b in range(d.bmb, d.bmb + d.size):
+            blk = self.block(b)
+            for i in range(0, BLK, DIRENT):
+                if blk[i] != 0:
+                    out.append(Entry(blk[i:i + DIRENT]))
+        return out
+
+    def blocks_of(self, e):
+        n = (e.size + BLK - 1) // BLK
+        if n == 0:
+            return []
+        if e.size <= MAXFFSIZE and e.statbits & HASFFB and e.magic == V4_2MAGIC and e.ffblocks[0] > 7:
+            return list(e.ffblocks[:n])
+        nmap = (e.size - 1) // (BLK * 512) + 1
+        table = b"".join(self.block(e.bmb + i) for i in range(nmap))
+        return list(struct.unpack(f">{n}H", table[:2 * n]))
+
+    def read(self, e):
+        return b"".join(self.block(b) for b in self.blocks_of(e))[:e.size]
+
+    def lookup(self, path):
+        e = self.root
+        for part in [p for p in path.split("/") if p]:
+            if not e.is_dir:
+                raise FsError(f"{path}: {e.name} is not a directory")
+            for c in self.entries(e):
+                if c.name.lower() == part.lower():
+                    e = c
+                    break
+            else:
+                raise FsError(f"{path}: not found")
+        return e
+
+    def walk(self, d=None, prefix=""):
+        """Yields (path, entry) for everything under directory d."""
+        for e in self.entries(d or self.root):
+            p = f"{prefix}/{e.name}"
+            yield p, e
+            if e.is_dir:
+                yield from self.walk(e, p)
+
+
+# ---- library ----
+
+def lib_dir(args):
+    return os.path.abspath(args.get("lib") or os.environ.get("APPLIX_DISKS") or os.path.join(REPO, "software", "disks"))
+
+
+def load_index(lib):
+    try:
+        with open(os.path.join(lib, "index.json")) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def slug(text, limit=40):
+    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return s[:limit].rstrip("-") or "untitled"
+
+
+def read_titles(folder):
+    """Number -> title from index files beside the zips (not the directory listings)."""
+    titles = {}
+    for f in sorted(os.listdir(folder)):
+        if not f.endswith(".txt") or "_dir" in f:
+            continue
+        with open(os.path.join(folder, f), encoding="latin-1") as fh:
+            for line in fh:
+                m = re.match(r"\s*[A-Za-z]{0,3}(\d+)\t+(.*\S)", line)
+                if m:
+                    titles.setdefault(int(m.group(1)), m.group(2).strip())
+    return titles
+
+
+def zip_raw(path):
+    """(raw name, bytes, md5 text or None) from a zip, or None if it holds no .raw."""
+    with zipfile.ZipFile(path) as z:
+        raws = [n for n in z.namelist() if n.lower().endswith(".raw")]
+        if len(raws) != 1:
+            return None
+        md5 = [n for n in z.namelist() if os.path.basename(n) == "md5"]
+        return raws[0], z.read(raws[0]), z.read(md5[0]).decode("latin-1") if md5 else None
+
+
+def collection_prefix(folder, overrides):
+    base = os.path.basename(os.path.normpath(folder))
+    if base in overrides:
+        return overrides[base]
+    if base.lower() in overrides:
+        return overrides[base.lower()]
+    m = re.match(r"(?i)collection[_ -]?([a-z0-9]+)$", base)
+    return (m.group(1) if m else slug(base, 8).replace("-", "")).lower()
+
+
+def cmd_import(args):
+    lib = lib_dir(args)
+    overrides = dict(DEFAULT_PREFIX)
+    for p in args["prefix"]:
+        k, _, v = p.partition("=")
+        overrides[k] = v
+    os.makedirs(lib, exist_ok=True)
+    index = load_index(lib)
+    added = bad = 0
+    folders = {}
+    for src in args["pos"]:
+        for root, _, files in os.walk(src):
+            zips = sorted(f for f in files if f.lower().endswith(".zip"))
+            if zips:
+                folders[root] = zips
+    for folder, zips in sorted(folders.items()):
+        prefix = collection_prefix(folder, overrides)
+        titles = read_titles(folder)
+        nums = {}
+        for z in zips:
+            m = re.search(r"(\d+)\D*\.zip$", z, re.I)
+            if m:
+                nums[z] = int(m.group(1))
+        width = max(2, len(str(max(nums.values(), default=1))))
+        for z in zips:
+            if z not in nums:
+                continue
+            ident = f"{prefix}{nums[z]:0{width}d}"
+            zpath = os.path.join(folder, z)
+            got = zip_raw(zpath)
+            if not got:
+                print(f"skip {zpath}: not one .raw image", file=sys.stderr)
+                continue
+            rawname, data, md5text = got
+            digest = hashlib.md5(data).hexdigest()
+            if md5text and digest not in md5text:
+                print(f"BAD  {zpath}: MD5 {digest} does not match its md5 file", file=sys.stderr)
+                bad += 1
+                continue
+            try:
+                d = Disk(data, z)
+                volume, boot = d.volume, bool(d.bootblock)
+                nfiles = damaged = 0
+                for _, e in d.walk():
+                    if e.is_dir:
+                        continue
+                    nfiles += 1
+                    try:
+                        d.read(e)
+                    except FsError:
+                        damaged += 1
+                fs = "ok"
+            except FsError as e:
+                volume, boot, nfiles, damaged, fs = "", False, 0, 0, str(e)
+            title = titles.get(nums[z]) or volume or rawname
+            fname = f"{ident}-{slug(title)}.raw"
+            dest = os.path.join(lib, fname)
+            old = index.get(ident)
+            if old and os.path.exists(os.path.join(lib, old["file"])):
+                continue  # keep what is there
+            with open(dest, "wb") as f:
+                f.write(data)
+            os.chmod(dest, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+            index[ident] = {"file": fname, "title": title, "volume": volume, "bootable": boot, "files": nfiles,
+                            "damaged": damaged, "md5": digest, "source": os.path.relpath(zpath, lib), "fs": fs}
+            added += 1
+    with open(os.path.join(lib, "index.json"), "w") as f:
+        json.dump(dict(sorted(index.items(), key=lambda kv: sort_key(kv[0]))), f, indent=1)
+    write_catalogue(lib, index)
+    print(f"{added} images added, {len(index)} in {lib}" + (f", {bad} failed the MD5 check" if bad else ""))
+    return 1 if bad else 0
+
+
+def sort_key(ident):
+    m = re.match(r"([a-z]+)(\d+)$", ident)
+    return (m.group(1), int(m.group(2))) if m else (ident, 0)
+
+
+def write_catalogue(lib, index):
+    lines = ["# Applix 1616 disk library", "",
+             "Generated by `tools/disklib.py import`; do not edit. Images are read only;",
+             "use `tools/disklib.py work ID` for a writable copy.", "",
+             "| ID | Title | Volume | Boot | Files | Image |", "|---|---|---|---|---|---|"]
+    for ident in sorted(index, key=sort_key):
+        e = index[ident]
+        title = e["title"].replace("|", "/")
+        note = "" if e["fs"] == "ok" else " (no file system)"
+        if e.get("damaged"):
+            note += f" ({e['damaged']} damaged, see `disklib.py check {ident}`)"
+        lines.append(f"| {ident} | {title}{note} | {e['volume']} | {'yes' if e['bootable'] else ''} | "
+                     f"{e['files']} | {e['file']} |")
+    with open(os.path.join(lib, "INDEX.md"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def resolve(spec, args):
+    """IMAGE argument -> (label, bytes)."""
+    if os.path.exists(spec):
+        if spec.lower().endswith(".zip"):
+            got = zip_raw(spec)
+            if not got:
+                raise FsError(f"{spec}: does not hold one .raw image")
+            return spec, got[1]
+        with open(spec, "rb") as f:
+            return spec, f.read()
+    return lib_path(spec, args), open(lib_path(spec, args), "rb").read()
+
+
+def lib_path(ident, args):
+    lib = lib_dir(args)
+    index = load_index(lib)
+    e = index.get(ident.lower())
+    m = re.match(r"([a-z]+)0*(\d+)$", ident.lower())
+    if not e and m:  # a1 and a01 mean a001
+        for k, v in index.items():
+            if sort_key(k) == (m.group(1), int(m.group(2))):
+                e = v
+    if not e:
+        raise FsError(f"{ident}: not a file and not in the library at {lib} (run import?)")
+    return os.path.join(lib, e["file"])
+
+
+def cmd_list(args):
+    index = load_index(lib_dir(args))
+    if not index:
+        raise FsError(f"no library at {lib_dir(args)} (run import)")
+    for ident in sorted(index, key=sort_key):
+        e = index[ident]
+        print(f"{ident:6} {'B' if e['bootable'] else ' '} {e['files']:4}  {e['title']}")
+    return 0
+
+
+def cmd_path(args):
+    print(lib_path(args["pos"][0], args))
+    return 0
+
+
+def cmd_work(args):
+    src = lib_path(args["pos"][0], args)
+    name = args["pos"][1] if len(args["pos"]) > 1 else os.path.basename(src)
+    if not name.endswith(".raw"):
+        name += ".raw"
+    dest = os.path.join(lib_dir(args), "work", name)
+    if os.path.exists(dest):
+        raise FsError(f"{dest} exists; not overwritten")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    shutil.copyfile(src, dest)
+    os.chmod(dest, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+    print(dest)
+    return 0
+
+
+def fmt(path, e):
+    size = f"{e.size} blk" if e.is_dir else str(e.size)
+    return f"{e.attrs()} {size:>9} {e.date_text():19} {path}{'/' if e.is_dir else ''}"
+
+
+def cmd_ls(args):
+    label, data = resolve(args["pos"][0], args)
+    d = Disk(data, label)
+    where = args["pos"][1] if len(args["pos"]) > 1 else "/"
+    e = d.lookup(where)
+    if not e.is_dir:
+        print(fmt(where, e))
+        return 0
+    base = "" if where.strip("/") == "" else "/" + where.strip("/")
+    if args["R"]:
+        for p, c in d.walk(e, base):
+            print(fmt(p, c))
+    else:
+        for c in d.entries(e):
+            print(fmt(f"{base}/{c.name}", c))
+    return 0
+
+
+def cmd_find(args):
+    pat = args["pos"][0].lower()
+    lib = lib_dir(args)
+    index = load_index(lib)
+    if not index:
+        raise FsError(f"no library at {lib} (run import)")
+    for ident in sorted(index, key=sort_key):
+        with open(os.path.join(lib, index[ident]["file"]), "rb") as f:
+            try:
+                d = Disk(f.read(), ident)
+                for p, e in d.walk():
+                    if fnmatch.fnmatch(e.name.lower(), pat) or fnmatch.fnmatch(p.lower(), pat):
+                        print(f"{ident:6} {fmt(p, e)}")
+            except FsError as err:
+                print(f"{ident:6} error: {err}", file=sys.stderr)
+    return 0
+
+
+def cmd_get(args):
+    label, data = resolve(args["pos"][0], args)
+    d = Disk(data, label)
+    path = args["pos"][1]
+    e = d.lookup(path)
+    out = args["pos"][2] if len(args["pos"]) > 2 else os.path.basename(path.rstrip("/")) or d.volume
+    if not e.is_dir:
+        if out == "-":
+            sys.stdout.buffer.write(d.read(e))
+            return 0
+        if os.path.isdir(out):
+            out = os.path.join(out, e.name)
+        save(out, d.read(e))
+        print(out)
+        return 0
+    for p, c in d.walk(e):
+        dest = os.path.join(out, *p.strip("/").split("/"))
+        if c.is_dir:
+            os.makedirs(dest, exist_ok=True)
+        else:
+            save(dest, d.read(c))
+    print(out + "/")
+    return 0
+
+
+def save(dest, data):
+    if os.path.exists(dest):
+        raise FsError(f"{dest} exists; not overwritten")
+    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+    with open(dest, "wb") as f:
+        f.write(data)
+
+
+def cmd_check(args):
+    status = 0
+    for spec in args["pos"]:
+        try:
+            label, data = resolve(spec, args)
+            d = Disk(data, label)
+            n = 0
+            for p, e in d.walk():
+                if not e.is_dir:
+                    try:
+                        d.read(e)
+                        n += 1
+                    except FsError as err:
+                        print(f"{spec}: {p}: {err}")
+                        status = 1
+            print(f"{spec}: {n} files read, volume {d.volume}")
+        except (FsError, OSError) as err:
+            print(f"{spec}: {err}")
+            status = 1
+    return status
+
+
+COMMANDS = {"import": (cmd_import, 1), "list": (cmd_list, 0), "path": (cmd_path, 1), "work": (cmd_work, 1),
+            "ls": (cmd_ls, 1), "find": (cmd_find, 1), "get": (cmd_get, 2), "check": (cmd_check, 1)}
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] not in COMMANDS:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    fn, need = COMMANDS[argv[1]]
+    args = {"pos": [], "lib": None, "prefix": [], "R": False}
+    it = iter(argv[2:])
+    for a in it:
+        if a == "--lib":
+            args["lib"] = next(it, None)
+        elif a == "--prefix":
+            args["prefix"].append(next(it, ""))
+        elif a == "-R":
+            args["R"] = True
+        else:
+            args["pos"].append(a)
+    if len(args["pos"]) < need:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    try:
+        return fn(args)
+    except FsError as e:
+        print(f"disklib: {e}", file=sys.stderr)
+        return 1
+    except BrokenPipeError:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

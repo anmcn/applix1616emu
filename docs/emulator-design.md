@@ -160,7 +160,7 @@ not modelled: the emulator answers the byte protocol that the OS driver
   "Record not found" (block past the end), "Write Protected" and "Unit No.
   requested is too big".
 
-Checked with the A01 boot disk (`software/Collection_A/applix_a0001.zip`): the
+Checked with the A01 boot disk (`a001` in the disk library below): the
 ROM boots from `/f0`, runs the disk's `autoexec.shell` and its sign-on
 program, and reaches the `/f0>` prompt on both CPUs. `copy` into `bin/` writes
 eight blocks, and the file reads back after a fresh boot. The sign-on program
@@ -169,6 +169,25 @@ eight blocks, and the file reads back after a fresh boot. The sign-on program
 with 4 MB it writes to expansion RAM and leaves the console garbled;
 without expansion RAM it takes a bus error, which matches an unexpanded
 machine (manual section 4, "RAMs": nothing answers at `$100000`).
+
+#### Disk library
+
+`tools/disklib.py` turns archives of zipped raw images into a library of
+read-only images with short IDs and a catalogue (`INDEX.md`, `index.json`),
+and reads the 1616/OS file system directly (`ls`, `find`, `get`, `check`).
+The file system layout it uses is in its header comment, from
+`ksrc/include/blkio.h` and `files.h`. It needs only the Python standard
+library and takes all paths as arguments (`--lib`, or `$APPLIX_DISKS`).
+Collection IDs come from the folder name (`Collection_A` gives `a`,
+`--prefix NAME=PFX` overrides, `Shareware` is `sw`) and titles from index
+files beside the zips.
+
+Checked against the MSPP directory listings: the full file lists (paths,
+sizes, dates) of 163 of the 166 listed disks match. The other three are gaps
+in the listings (a directory not listed, a `_` shown as `\`, a duplicated
+root). Three files on sw04 and sw08 have block numbers past the end of the
+disk; the imaging reports show no read errors, so the damage was on the
+original disks.
 
 #### Changing disks while running
 
