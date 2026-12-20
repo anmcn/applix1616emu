@@ -87,6 +87,14 @@ void audio_dac(u8 v);        /* DAC latch written */
 void audio_mux(u8 v);        /* analogue multiplexer latch written */
 void audio_shutdown(void);
 
+/* ---- ssdcc.c ---- */
+bool ssdcc_attach(int unit, const char *path); /* units 0-1 floppies, 2-3 SCSI disks */
+bool ssdcc_present(void);    /* card answers only when an image is attached */
+u8 ssdcc_read(u32 addr);
+void ssdcc_write(u32 addr, u8 v);
+void ssdcc_reset(void);
+void ssdcc_report(void);
+
 /* ---- gui.c ---- */
 bool gui_init(void);
 bool gui_frame(bool *reset_req, bool *shot_req);

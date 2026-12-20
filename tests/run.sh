@@ -63,3 +63,28 @@ else
 fi
 kill $EPID 2>/dev/null || true
 wait $EPID 2>/dev/null || true
+
+# 4. SSDCC floppy (docs/emulator-design.md, "SSDCC disk controller"): boot the
+# A01 boot disk from /f0, list it, then copy a file and check the image changed.
+# Needs the disk collection, which is not in the repository; skipped without it.
+ZIP=software/Collection_A/applix_a0001.zip
+if [ -f "$ZIP" ] && command -v unzip >/dev/null; then
+    unzip -q -o "$ZIP" -d "$T"
+    IMG="$T/applix_a0001/applix_a0001.raw"
+    chmod 444 "$IMG"
+    timeout 200 $EMU --headless --ram-exp 1 --fd0 "$IMG" --seconds 45 --keys-at 35 --keys 'dir\n' \
+        --dump-fb "$T/fdir.ppm" 2>/dev/null
+    got=$(sha256sum "$T/fdir.ppm" | cut -d' ' -f1)
+    if [ "$1" = "--update" ]; then echo "$got" > tests/fdir.sha256; fi
+    want=$(cat tests/fdir.sha256)
+    [ "$got" = "$want" ] || { echo "FAIL floppy boot: screen hash $got, expected $want"; exit 1; }
+    echo "ok   SSDCC floppy boot from /f0 and directory listing"
+    cp "$IMG" "$T/rw.raw"; chmod 644 "$T/rw.raw"
+    timeout 200 $EMU --headless --ram-exp 1 --fd0 "$T/rw.raw" --seconds 45 --keys-at 35 \
+        --keys 'copy read.me bin/copied.txt\n' 2>"$T/fw.txt" >/dev/null
+    n=$(grep -c "Regards" "$T/rw.raw" || true)
+    [ "$n" -eq 2 ] || { echo "FAIL floppy write: copied text found $n times, expected 2"; exit 1; }
+    echo "ok   SSDCC floppy write ($(grep 'block writes' "$T/fw.txt" | sed 's/ssdcc: //'))"
+else
+    echo "skip SSDCC floppy tests ($ZIP not present)"
+fi

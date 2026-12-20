@@ -154,6 +154,9 @@ static void usage(const char *a0)
             "                              (see docs/68010-scheduler-frame.md)\n"
             "  --mhz N                     override the clock\n"
             "  --ram-exp N                 expansion RAM in MB (0-4, default 0)\n"
+            "  --fd0 IMG --fd1 IMG         floppy images for the SSDCC card (/f0, /f1; 1 KB blocks)\n"
+            "  --hd0 IMG --hd1 IMG         SCSI disk images behind the SSDCC (/h0, /h1)\n"
+            "                              images are written in place; make them read only to protect them\n"
             "  --dip HEX                   input port switch bits (default b0: run mode, console on video)\n"
             "  --serial-a SPEC --serial-b SPEC   null | stdio | pty | tcp:PORT | file:PATH\n"
             "  --baud N                    serial character rate (0 = very fast)\n"
@@ -184,6 +187,7 @@ int main(int argc, char **argv)
     u64 limit = 0;
     bool realtime = false, headless = false, gui = false, mute = false;
     int ep_fix = -1; /* -1 = default: on for the 68010 */
+    const char *disk[4] = {NULL, NULL, NULL, NULL}; /* SSDCC units */
     const char *wavpath = NULL;
     unsigned long last_frame = 0;
     bool halted_exit = false;
@@ -215,6 +219,10 @@ int main(int argc, char **argv)
         else if (OPT("--rom-h")) roh = n;
         else if (OPT("--rom-l")) rol = n;
         else if (OPT("--ram-exp")) expmb = atoi(n);
+        else if (OPT("--fd0")) disk[0] = n;
+        else if (OPT("--fd1")) disk[1] = n;
+        else if (OPT("--hd0")) disk[2] = n;
+        else if (OPT("--hd1")) disk[3] = n;
         else if (OPT("--dip")) dip = (u8)strtoul(n, NULL, 16);
         else if (OPT("--serial-a")) sa = n;
         else if (OPT("--serial-b")) sb = n;
@@ -270,6 +278,8 @@ int main(int argc, char **argv)
         if (bus_patch_enterproc() == 0) fprintf(stderr, "enterproc: patched for 68010 frames\n");
         else fprintf(stderr, "enterproc: ROM code not recognised, not patched\n");
     }
+    for (int u = 0; u < 4; u++)
+        if (disk[u] && !ssdcc_attach(u, disk[u])) return 1;
     serial_backend *ba = serial_open(sa), *bb = serial_open(sb);
     if (!ba || !bb) return 1;
     scc_attach(1, ba);
@@ -366,6 +376,7 @@ int main(int argc, char **argv)
             fputc('\n', stderr);
         }
     if (dump && !video_write_ppm(dump)) fprintf(stderr, "cannot render display to %s\n", dump);
+    ssdcc_report();
     audio_shutdown();
     if (gui) gui_shutdown();
     serial_close(ba);

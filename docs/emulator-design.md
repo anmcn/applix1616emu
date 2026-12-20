@@ -35,7 +35,7 @@ and 4), `docs/Applix-SCSI_and_memory_board.htm`, `ksrc/include/hwdefs.h`,
 | `700000`-`7FFFFF` | SCC, input port, VIA, CRTC (partially decoded) |
 | `800000`-`FFBFFF` | Searched by the OS every `$4000` for external ROMs |
 | `FFDE00`-`FFDFFF` | Memory board NCR5380 SCSI controller |
-| `FFFFC0`-`FFFFFF` | SSDCC ports (not emulated at first) |
+| `FFFFC0`-`FFFFDF` | SSDCC ports (command-level emulation, see below) |
 
 Peripheral details:
 
@@ -116,6 +116,45 @@ main loop paces to real time using SDL ticks, with an option to run unthrottled.
    for a bootable root block, loads the boot block to `$3C00` and jumps to it.
    Which device the ROM can reach through the memory board SCSI is an open
    item (below).
+
+### SSDCC disk controller
+
+The SSDCC (the 1617 disk co-processor card) is emulated at its command level
+(`src/ssdcc.c`). The Z80, the floppy controller and the card's SCSI port are
+not modelled: the emulator answers the byte protocol that the OS driver
+(`ksrc/ssrom/ssdddvr.c`, `ssddfns.as`) speaks, from image files.
+
+- Options `--fd0`, `--fd1` (units 0 and 1, `/f0` and `/f1`) and `--hd0`,
+  `--hd1` (units 2 and 3, `/h0` and `/h1`). An image is a flat file of 1 KB
+  logical blocks; the floppy collection's `.raw` files (819,200 bytes, 800
+  blocks) load as they are, once unzipped.
+- The card answers at `$FFFFC0`-`$FFFFDF` (odd lane) only when an image is
+  given. Without one the OS's presence probe takes a bus error and no disk
+  devices are installed, as on a machine without the card.
+- Writes go straight to the image file. An image without write permission is
+  attached read only and writes fail with "Write Protected".
+- The card reports ROM version `$22` (V2.2), so the OS also probes `/h0` and
+  `/h1` and prints "Cannot read root block" for each one that is absent.
+- Bytes from the card are queued at once: RXRDY is set while the queue holds
+  data, TXRDY is always set, and the card never interrupts the 68000.
+- Emulated commands: block read and write, error message, flush, get and send
+  ROM version, step rate, new disk and the reset levels. Others (format, Z80
+  memory access and call, odd-sector access, the SCSI extras, the Z80 serial
+  port) are ignored, with a `--log-io` line.
+- Status codes are the emulator's own (the Z80's numbering is not known);
+  the OS only displays the text that the error message command returns, and
+  the texts are taken from the V2.2 ROM: "No /RDY signal from /F" (no image in
+  a floppy unit), "SCSI ID 0 is not responding" (no image in a SCSI unit),
+  "Record not found" (block past the end), "Write Protected" and "Unit No.
+  requested is too big".
+
+Checked with the A01 boot disk (`software/Collection_A/applix_a0001.zip`): the
+ROM boots from `/f0`, runs the disk's `autoexec.shell` and its sign-on
+program, and reaches the `/f0>` prompt on both CPUs. `copy` into `bin/` writes
+eight blocks, and the file reads back after a fresh boot. The sign-on program
+(`signonold`) reads the video page at `$178000` and so needs `--ram-exp 1`;
+without expansion RAM it takes a bus error, which matches an unexpanded
+machine (manual section 4, "RAMs": nothing answers at `$100000`).
 
 ## Phases
 
@@ -211,7 +250,8 @@ Known limitations:
 - Cassette read and the Centronics port are latches only. Nothing reads their
   output.
 
-Next: phase 3, once the route for the first boot device is chosen (open item 1).
+Next: phase 3. The SSDCC provides the first boot device (open item 1), so
+the memory board driver can be loaded from a floppy's `mrdrivers`.
 
 ## Open items
 
@@ -227,13 +267,16 @@ Next: phase 3, once the route for the first boot device is chosen (open item 1).
    (also needs the SSDCC) and load the MRD; (c) supply a small external ROM
    at `$800000` or above (magic `12 B5 06 A7`, called at start + 4) that
    installs the memory board driver; (d) a non-faithful shortcut in the
-   emulator. Needs your input on which controller the old drive used. This is
+   emulator. Route (b) is now available: the SSDCC is emulated at the
+   command level (see "SSDCC disk controller"), and `/h0` images work through
+   it too. Whether the old drive was on the SSDCC or the memory board is
+   still open. This is
    inferred from `mon.c`, `scsidvr.c` and the ROM strings; the ROM has not
    been disassembled.
-2. **Disk image format.** Expected to be a raw sector dump (512-byte
-   sectors; the OS uses 1 KB blocks, two sectors each). Confirm when an image
-   exists. The two archives are the unpacked `docs/`, `ksrc/`, `pal/` and
-   `rom/` trees and contain no disk images.
+2. **Disk image format.** Resolved for floppies: the collection's `.raw`
+   images are flat files of 1 KB logical blocks in block order (block 0 is
+   the root block). A SCSI image is assumed to be the same; confirm when one
+   exists.
 3. **Palette and latch data path.** Resolved for the emulator: the OS writes
    bytes to the even palette addresses and the odd latch addresses
    (`vdriver.c`), so the palette sits on the upper data lane and the latches on
@@ -242,6 +285,8 @@ Next: phase 3, once the route for the first boot device is chosen (open item 1).
    size) and the use of bits 2 and 3 (joystick) are not verified.
 5. **ROM mirror.** Unverified. The emulator repeats the 128 KB image across
    `500000` to `5FFFFF` and the OS has not complained.
-6. **Z80 / SSDCC card.** Probably required for open item 1 (a). It needs a Z80
-   core, the SSDCC ROM (available in `docs/programmables`), a WD1772, the
-   Z80-side 5380 and a Z8530 for its serial ports. Not estimated yet.
+6. **Z80 / SSDCC card.** No longer required for booting, since the command-level
+   SSDCC covers the OS driver. Programs that load code into the Z80, format
+   disks or use the card's serial port would need it. It needs a Z80 core, the
+   SSDCC ROM (available in `docs/programmables`), a WD1772, the Z80-side 5380
+   and a Z8530 for its serial ports. Not estimated yet.

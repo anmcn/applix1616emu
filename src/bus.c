@@ -115,6 +115,7 @@ int bus_patch_enterproc(void)
 void bus_reset(void)
 {
     overlay = true;
+    ssdcc_reset();
     g_vidlatch = g_centlatch = g_daclatch = g_amuxlatch = 0;
     memset(g_palette, 0, sizeof g_palette);
 }
@@ -197,6 +198,9 @@ static void io_write8(u32 a, u8 v)
 
 /* ---- the CPU-facing accesses; Musashi calls these ---- */
 
+/* SSDCC card window on the expansion bus: $FFFFC0-$FFFFDF, top of the map */
+#define SSDCC_LO 0xFFFFC0u
+
 static u32 watch_lo = 1, watch_hi = 0;
 
 void bus_watch(u32 lo, u32 hi)
@@ -248,6 +252,9 @@ static inline u8 read_byte(u32 a)
         io_read8(a, &v);
         return v;
     }
+    case 15:
+        if (a >= SSDCC_LO && ssdcc_present()) return ssdcc_read(a);
+        break;
     }
     berr_unmapped(a, 0);
     return 0;
@@ -264,6 +271,9 @@ static inline void write_byte(u32 a, u8 v)
     case 5: return; /* ROM: write has no effect (but ended the overlay) */
     case 6:
     case 7: io_write8(a, v); return;
+    case 15:
+        if (a >= SSDCC_LO && ssdcc_present()) { ssdcc_write(a, v); return; }
+        break;
     }
     berr_unmapped(a, 1);
 }
@@ -286,7 +296,7 @@ unsigned int m68k_read_memory_16(unsigned int a)
     u8 *p;
     if (!overlay && (p = ram_at(a)) != NULL) return (p[0] << 8) | p[1];
     if (overlay || (a >> 20) == 5) return (rom[a & (ROM_SIZE - 1)] << 8) | rom[(a + 1) & (ROM_SIZE - 1)];
-    if ((a >> 20) == 6 || (a >> 20) == 7) {
+    if ((a >> 20) == 6 || (a >> 20) == 7 || (a >= SSDCC_LO && ssdcc_present())) {
         u8 hi = read_byte(a), lo = read_byte(a + 1);
         return (hi << 8) | lo;
     }
@@ -313,6 +323,9 @@ void m68k_write_memory_16(unsigned int a, unsigned int v)
     case 5: return;
     case 6:
     case 7: write_byte(a, (u8)(v >> 8)); write_byte(a + 1, (u8)v); return;
+    case 15:
+        if (a >= SSDCC_LO && ssdcc_present()) { write_byte(a, (u8)(v >> 8)); write_byte(a + 1, (u8)v); return; }
+        break;
     }
     berr_unmapped(a, 1);
 }
