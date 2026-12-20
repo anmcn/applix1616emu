@@ -137,9 +137,39 @@ static void io_write8(u32 a, u8 v)
 
 /* ---- the CPU-facing accesses; Musashi calls these ---- */
 
+static u32 watch_lo = 1, watch_hi = 0;
+
+void bus_watch(u32 lo, u32 hi)
+{
+    watch_lo = lo;
+    watch_hi = hi;
+}
+
+static inline void watch_check(u32 a, int size, u32 v)
+{
+    a &= 0xFFFFFF;
+    if (a < watch_hi && a + size > watch_lo) emu_log("WRITE%d %06x <- %0*x", size, a, size * 2, v);
+}
+
+/* A bus error raised while the CPU is still taking a bus error (for example the
+ * stack is unmapped) is a double bus fault: the real 68000 halts. Musashi's own
+ * reaction is to read an address that bus errors again, which would recurse
+ * without end. Note it and let the exception finish; the main loop stops the CPU. */
+static bool berr_active, halted;
+
+bool bus_halted(void) { return halted; }
+void bus_clear_halt(void) { halted = false; berr_active = false; }
+void bus_instruction_start(void) { berr_active = false; }
+
 static inline bool berr_unmapped(u32 a, int write)
 {
     if (g_log_io) emu_log("BUSERR %s %06x", write ? "write" : "read", a);
+    if (berr_active) {
+        if (!halted) emu_log("double bus fault (%s %06x)", write ? "write" : "read", a);
+        halted = true;
+        return true;
+    }
+    berr_active = true;
     m68k_pulse_bus_error(); /* does not return */
     return true;
 }
@@ -166,6 +196,7 @@ static inline u8 read_byte(u32 a)
 static inline void write_byte(u32 a, u8 v)
 {
     a &= 0xFFFFFF;
+    watch_check(a, 1, v);
     overlay = false; /* any write restores the normal memory map */
     u8 *p = ram_at(a);
     if (p) { *p = v; return; }
@@ -214,6 +245,7 @@ void m68k_write_memory_8(unsigned int a, unsigned int v) { write_byte(a, (u8)v);
 void m68k_write_memory_16(unsigned int a, unsigned int v)
 {
     a &= 0xFFFFFF;
+    watch_check(a, 2, v);
     u8 *p;
     overlay = false;
     if ((p = ram_at(a)) != NULL) { p[0] = (u8)(v >> 8); p[1] = (u8)v; return; }

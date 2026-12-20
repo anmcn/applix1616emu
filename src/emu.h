@@ -27,6 +27,10 @@ void irq_update(void);
 void bus_init(int expansion_mb);
 bool bus_load_rom(const char *high_path, const char *low_path);
 void bus_reset(void);
+bool bus_halted(void);      /* double bus fault: the CPU has halted until reset */
+void bus_clear_halt(void);
+void bus_instruction_start(void); /* called before each instruction */
+void bus_watch(u32 lo, u32 hi); /* log CPU writes that touch [lo, hi) */
 u8 bus_peek8(u32 addr);      /* no side effects, no bus errors; 0xFF if unmapped */
 u32 obram_base(void);
 const u8 *obram(void);       /* 512 KB on-board RAM */

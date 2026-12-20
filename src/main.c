@@ -29,6 +29,9 @@ static int trace_tail;
 static bool trace_all;
 static u32 break_pc = 0xFFFFFFFFu;
 static u64 trace_from;
+static u64 break_after;
+static u32 disasm_lo, disasm_hi;
+static u32 dump_addr, dump_len;
 
 /* Scripted typing: ASCII to XT (set 1) scan codes, with shift for capitals and symbols. */
 static const char *kb_plain = "\0\0001234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
@@ -93,13 +96,15 @@ void cpu_reset_instr(void)
 void cpu_instr_hook(unsigned int pc)
 {
     pc &= 0xFFFFFF;
+    bus_instruction_start();
     if (trace_tail) trace_ring[trace_pos++ % TRACE_MAX] = pc;
     if (trace_all && emu_now() >= trace_from) {
         char buf[128];
         m68k_disassemble(buf, pc, g_cpu_type);
-        fprintf(stderr, "%10llu %06x  %s\n", (unsigned long long)emu_now(), pc, buf);
+        fprintf(stderr, "%10llu %06x  %-28s A7=%06x A6=%06x\n", (unsigned long long)emu_now(), pc, buf,
+                m68k_get_reg(NULL, M68K_REG_A7) & 0xFFFFFF, m68k_get_reg(NULL, M68K_REG_A6) & 0xFFFFFF);
     }
-    if (pc == break_pc) {
+    if (pc == break_pc && emu_now() >= break_after) {
         stop_requested = true;
         m68k_end_timeslice();
     }
@@ -108,6 +113,7 @@ void cpu_instr_hook(unsigned int pc)
 static void warm_reset(void)
 {
     /* Reset button: RAM and CRTC registers keep their contents (the OS uses that to tell level 0 resets apart). */
+    bus_clear_halt();
     bus_reset();
     via_reset();
     scc_reset();
@@ -160,7 +166,11 @@ static void usage(const char *a0)
             "  --log-io                    log peripheral accesses and bus errors\n"
             "  --trace-tail N              print the last N instructions at exit\n"
             "  --trace-from CYCLES         disassemble every instruction from then on (stderr)\n"
-            "  --break ADDR                stop at an address (hex)\n",
+            "  --break ADDR                stop at an address (hex)\n"
+            "  --disasm START:END          disassemble memory (hex) and exit\n"
+            "  --watch ADDR                log CPU writes to the long at ADDR (hex)\n"
+            "  --break-after CYCLES        only honour --break after this many cycles\n"
+            "  --dump-mem ADDR             print 128 bytes of memory at exit (hex address)\n",
             a0);
 }
 
@@ -173,6 +183,7 @@ int main(int argc, char **argv)
     bool realtime = false, headless = false, gui = false, mute = false;
     const char *wavpath = NULL;
     unsigned long last_frame = 0;
+    bool halted_exit = false;
     int shot_n = 0;
     u8 dip = 0xB0;
     struct { u64 at; const char *path; bool done; } shots[8];
@@ -228,6 +239,17 @@ int main(int argc, char **argv)
         else if (OPT("--trace-tail")) trace_tail = atoi(n);
         else if (OPT("--trace-from")) { trace_all = true; trace_from = strtoull(n, NULL, 0); }
         else if (OPT("--break")) break_pc = (u32)strtoul(n, NULL, 16);
+        else if (OPT("--disasm")) {
+            /* START:END in hex: disassemble ROM/RAM after reset and exit */
+            u32 s = (u32)strtoul(n, NULL, 16), e = s + 0x100;
+            const char *c = strchr(n, ':');
+            if (c) e = (u32)strtoul(c + 1, NULL, 16);
+            disasm_lo = s;
+            disasm_hi = e;
+        }
+        else if (OPT("--watch")) { u32 w = (u32)strtoul(n, NULL, 16); bus_watch(w, w + 4); }
+        else if (OPT("--break-after")) break_after = strtoull(n, NULL, 0);
+        else if (OPT("--dump-mem")) { dump_addr = (u32)strtoul(n, NULL, 16); dump_len = 128; }
         else { usage(argv[0]); return 2; }
     }
     if (expmb < 0 || expmb > 4) { fprintf(stderr, "--ram-exp must be 0 to 4\n"); return 2; }
@@ -256,6 +278,17 @@ int main(int argc, char **argv)
     via_reset();
     scc_reset();
     m68k_pulse_reset(); /* reads SP and PC through the ROM overlay */
+    if (disasm_hi) {
+        bus_peek8(0); /* ROM overlay is still on: show the normal map */
+        m68k_write_memory_8(0x7FFFFF, 0); /* ends the overlay (harmless I/O mirror write) */
+        for (u32 pc = disasm_lo; pc < disasm_hi;) {
+            char buf[128];
+            unsigned len = m68k_disassemble(buf, pc, g_cpu_type);
+            printf("%06x  %s\n", pc, buf);
+            pc += len ? len : 2;
+        }
+        return 0;
+    }
     fprintf(stderr, "reset: PC=%06x SP=%08x\n", m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF,
             m68k_get_reg(NULL, M68K_REG_SP));
 
@@ -263,10 +296,17 @@ int main(int argc, char **argv)
     clock_gettime(CLOCK_MONOTONIC, &t0);
     u64 line_acc = 0;
     while (!quit_flag && !stop_requested && (!limit || base_cycles < limit)) {
-        in_cpu = true;
-        int used = m68k_execute(LINE_CYCLES / 4);
-        in_cpu = false;
-        if (used <= 0) used = LINE_CYCLES / 4;
+        int used;
+        if (bus_halted()) {
+            /* The CPU is halted until reset. Without a window nothing can reset it, so stop. */
+            if (!gui) { halted_exit = true; break; }
+            used = LINE_CYCLES / 4;
+        } else {
+            in_cpu = true;
+            used = m68k_execute(LINE_CYCLES / 4);
+            in_cpu = false;
+            if (used <= 0) used = LINE_CYCLES / 4;
+        }
         base_cycles += (u64)used;
         for (line_acc += (u64)used; line_acc >= LINE_CYCLES; line_acc -= LINE_CYCLES) crtc_advance_line();
         via_advance(base_cycles);
@@ -306,12 +346,19 @@ int main(int argc, char **argv)
 
     fprintf(stderr, "stopped after %llu cycles (%.3f s emulated), %lu frames\n", (unsigned long long)base_cycles,
             (double)base_cycles / CPU_HZ, crtc_frames());
+    if (halted_exit) fprintf(stderr, "CPU halted by a double bus fault\n");
     print_regs();
     print_trace_tail();
+    if (dump_len)
+        for (u32 a = dump_addr; a < dump_addr + dump_len; a += 16) {
+            fprintf(stderr, "%06x:", a);
+            for (u32 i = 0; i < 16; i++) fprintf(stderr, " %02x", bus_peek8(a + i));
+            fputc('\n', stderr);
+        }
     if (dump && !video_write_ppm(dump)) fprintf(stderr, "cannot render display to %s\n", dump);
     audio_shutdown();
     if (gui) gui_shutdown();
     serial_close(ba);
     serial_close(bb);
-    return 0;
+    return halted_exit ? 3 : 0;
 }
