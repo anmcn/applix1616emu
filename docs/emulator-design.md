@@ -83,7 +83,7 @@ Peripheral details:
 | `kbd.c` | XT keyboard | SDL key to XT scan code; delivered through the VIA shift register |
 | `ncr5380.c` | NCR5380 | Register file at `FFDE00`, including the pseudo-DMA ports at `+$100` and `+$180`. Initiator-only |
 | `scsi_disk.c` | SCSI target | Raw image file; INQUIRY, TEST UNIT READY, REQUEST SENSE, READ/WRITE (6 and 10), READ CAPACITY, MODE SENSE |
-| `sound.c` | DAC and mux | Low priority; stub first |
+| `audio.c` | DAC and mux | Four held levels; output 0 = right, 1 = left; 48 kHz stereo to an SDL queue and `--wav` file |
 | `debug.c` | Monitor | Breakpoints, memory and register dump, trace log, disassembly via Musashi |
 | `main.c` | Command line, scheduler | Options for ROM paths, RAM size, SCSI images, headless mode, serial target |
 
@@ -164,6 +164,14 @@ Findings that differ from, or are missing in, the hardware manual:
   `MOVE CCR,D0` and catches the illegal instruction on a 68000) and the speed
   (it times a beep). The E clock is the CPU clock divided by 10, so it is
   1.5 MHz at 15 MHz; the OS doubles its timer 1 preload when it sees 15 MHz.
+- Sound: the DAC feeds four holding capacitors through a multiplexer
+  (`audio.c`). The beep is on the right channel only and plays at about
+  1378 Hz on a 68000; on a 68010 the
+  start-up beep sounds twice as high, because the OS plays it before it has
+  doubled its timer preload for 15 MHz.
+- The CPU runs in quarter-scan-line slices and peripheral interrupts are
+  sampled at slice ends, which limits interrupt latency to 120 cycles at
+  7.5 MHz. A full-line slice capped the 15 MHz beep interrupt rate.
 - The beep (and cassette writing) runs on a level 4 interrupt: VIA timer 1
   drives PB7, whose rising edge sets a flip-flop that PA2 low enables and
   PA2 high clears. Without it the OS waits out a timeout and misjudges the
@@ -184,8 +192,13 @@ Known limitations:
 - VIA: no pulse counting on PB6, no PB7 timer output, CB1/CB2 not modelled
   (the shift register is loaded directly).
 - CRTC status register and light pen are not modelled.
-- Cassette read, DAC audio and the Centronics port are latches only. Nothing
-  reads their output.
+- Audio: multiplexer output 0 is the right channel and output 1 the left (from
+  the schematics). Outputs 2 and 3 are the user port outputs AO0 and AO1 and are
+  not played. Capacitor decay is ignored. The analogue inputs and the DAC-based
+  ADC (joystick and the six inputs) are not modelled; the comparator bit reads
+  0.
+- Cassette read and the Centronics port are latches only. Nothing reads their
+  output.
 
 Next: phase 3, once the route for the first boot device is chosen (open item 1).
 

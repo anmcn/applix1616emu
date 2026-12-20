@@ -116,9 +116,9 @@ static void io_write8(u32 a, u8 v)
         if (a & 1) { /* latches on the lower lane, A8-A7 select */
             switch ((a >> 7) & 3) {
             case 0: g_centlatch = v; break;
-            case 1: g_daclatch = v; break;
+            case 1: g_daclatch = v; audio_dac(v); break;
             case 2: g_vidlatch = v; break;
-            default: g_amuxlatch = v; break;
+            default: g_amuxlatch = v; audio_mux(v); break;
             }
         } else { /* palette entries 0-3 at 600000/20/40/60, upper lane */
             g_palette[(a >> 5) & 3] = v & 15;

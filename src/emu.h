@@ -75,6 +75,13 @@ u8 crtc_reg(int n);
 int crtc_frame_lines(void);
 unsigned long crtc_frames(void);
 
+/* ---- audio.c ---- */
+bool audio_init(bool use_sdl, const char *wav_path);
+void audio_advance(u64 now);
+void audio_dac(u8 v);        /* DAC latch written */
+void audio_mux(u8 v);        /* analogue multiplexer latch written */
+void audio_shutdown(void);
+
 /* ---- gui.c ---- */
 bool gui_init(void);
 bool gui_frame(bool *reset_req, bool *shot_req);

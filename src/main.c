@@ -151,6 +151,8 @@ static void usage(const char *a0)
             "  --baud N                    serial character rate (0 = very fast)\n"
             "  --cycles N | --seconds S    stop after N CPU cycles / S emulated seconds\n"
             "  --headless                  no window (default: SDL window, paced to real time)\n"
+            "  --wav FILE                  write the sound output to a WAV file (mono, 48 kHz)\n"
+            "  --no-audio                  no sound device in window mode\n"
             "  --realtime                  pace to 7.5 MHz even when headless\n"
             "  --dump-fb FILE.ppm          write the display at exit\n"
             "  --dump-fb-at S:FILE.ppm     write the display at S emulated seconds (repeatable)\n"
@@ -168,7 +170,8 @@ int main(int argc, char **argv)
     const char *sa = "null", *sb = "null", *dump = NULL;
     int expmb = 0;
     u64 limit = 0;
-    bool realtime = false, headless = false, gui = false;
+    bool realtime = false, headless = false, gui = false, mute = false;
+    const char *wavpath = NULL;
     unsigned long last_frame = 0;
     int shot_n = 0;
     u8 dip = 0xB0;
@@ -206,6 +209,8 @@ int main(int argc, char **argv)
         else if (OPT("--seconds")) limit = (u64)(atof(n) * CPU_HZ);
         else if (!strcmp(a, "--realtime")) realtime = true;
         else if (!strcmp(a, "--headless")) headless = true;
+        else if (!strcmp(a, "--no-audio")) mute = true;
+        else if (OPT("--wav")) wavpath = n;
         else if (OPT("--dump-fb")) dump = n;
         else if (OPT("--dump-fb-at") && nshots < 8) {
             shots[nshots].at = (u64)(atof(n) * CPU_HZ);
@@ -240,6 +245,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "serial A: %s, serial B: %s\n", serial_describe(ba), serial_describe(bb));
 
     if (!headless) { gui = gui_init(); if (gui) realtime = true; }
+    if (!audio_init(gui && !mute, wavpath)) return 1;
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 
@@ -258,13 +264,14 @@ int main(int argc, char **argv)
     u64 line_acc = 0;
     while (!quit_flag && !stop_requested && (!limit || base_cycles < limit)) {
         in_cpu = true;
-        int used = m68k_execute(LINE_CYCLES);
+        int used = m68k_execute(LINE_CYCLES / 4);
         in_cpu = false;
-        if (used <= 0) used = LINE_CYCLES;
+        if (used <= 0) used = LINE_CYCLES / 4;
         base_cycles += (u64)used;
         for (line_acc += (u64)used; line_acc >= LINE_CYCLES; line_acc -= LINE_CYCLES) crtc_advance_line();
         via_advance(base_cycles);
         scc_advance(base_cycles);
+        audio_advance(base_cycles);
         type_service(base_cycles);
         irq_update();
         for (int i = 0; i < nshots; i++)
@@ -302,6 +309,7 @@ int main(int argc, char **argv)
     print_regs();
     print_trace_tail();
     if (dump && !video_write_ppm(dump)) fprintf(stderr, "cannot render display to %s\n", dump);
+    audio_shutdown();
     if (gui) gui_shutdown();
     serial_close(ba);
     serial_close(bb);

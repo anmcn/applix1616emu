@@ -23,6 +23,14 @@ want=$(cat tests/help10.sha256)
 [ "$got" = "$want" ] || { echo "FAIL 68010: screen hash $got, expected $want"; exit 1; }
 echo "ok   15 MHz 68010 boot (CPU and speed detected)"
 
+# 1c. Sound: the start-up beep reaches the audio output with the right pitch.
+for spec in 68000:1378 68010:2756; do
+    cpu=${spec%:*}; hz=${spec#*:}
+    timeout 120 $EMU --headless --cpu $cpu --seconds 4 --wav "$T/beep.wav" 2>/dev/null
+    python3 tests/wav_check.py "$T/beep.wav" $hz > "$T/beep.txt" || { echo "FAIL audio ($cpu)"; exit 1; }
+    echo "ok   audio beep on $cpu: $(cat "$T/beep.txt")"
+done
+
 # 2. Serial console: switch 2 open sends the console to SCC channel A.
 timeout 120 $EMU --headless --dip f0 --serial-a "file:$T/a.txt" --seconds 6 2>/dev/null
 grep -q "/rd>" "$T/a.txt" || { echo "FAIL serial: no prompt on channel A"; exit 1; }
