@@ -216,7 +216,8 @@ so commands run between instructions without locks.
 - A change waits while the card is in the middle of a command, so a block
   transfer never spans two images.
 - `reset cold` clears RAM and the CRTC, which makes the OS do a level 0 start;
-  `reset` is the reset button (F11).
+  `reset` is the reset button (F11). In the window, Ctrl+Shift+F11 does the
+  same as `reset cold`.
 - `type` queues keystrokes like `--keys`. With the card fitted the console is
   on the video display, so scripts redirect output to serial A (`dir /f0 >sa:
   }sa:`); `tests/control_test.py` works this way.
@@ -250,7 +251,8 @@ Built and tested (`make test`):
   work to the level the OS needs. The shell responds on the video console and
   on the SCC serial channels.
 - Phase 2: SDL window (4:3, border colour from the video latch), XT keyboard
-  through the VIA shift register, F11 warm reset, F12 screenshot. `--headless`
+  through the VIA shift register, F11 warm reset (the reset button),
+  Ctrl+Shift+F11 power cycle (level 0 start), F12 screenshot. `--headless`
   runs without a window.
 
 Findings that differ from, or are missing in, the hardware manual:

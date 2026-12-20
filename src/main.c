@@ -384,9 +384,11 @@ int main(int argc, char **argv)
                 reset_request = 0;
             }
             if (gui) {
-                bool rst, shot;
+                int rst;
+                bool shot;
                 if (!gui_frame(&rst, &shot)) quit_flag = 1;
-                if (rst) warm_reset();
+                if (rst == 2) cold_reset();
+                else if (rst) warm_reset();
                 if (shot) {
                     char name[64];
                     snprintf(name, sizeof name, "shot%03d.ppm", shot_n++);

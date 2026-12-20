@@ -14,7 +14,8 @@ static SDL_Window *win;
 static SDL_Renderer *ren;
 static SDL_Texture *tex;
 static u32 *pixels;
-static bool want_reset, want_shot;
+static int want_reset; /* 1 = warm (F11), 2 = power cycle (Ctrl+Shift+F11) */
+static bool want_shot;
 
 enum { MAXW = 1024, MAXH = 512 };
 
@@ -78,7 +79,11 @@ bool gui_init(void)
 static void key_event(const SDL_KeyboardEvent *k)
 {
     if (k->state == SDL_PRESSED && !k->repeat) {
-        if (k->keysym.scancode == SDL_SCANCODE_F11) { want_reset = true; return; }
+        if (k->keysym.scancode == SDL_SCANCODE_F11) {
+            bool cold = (k->keysym.mod & KMOD_CTRL) && (k->keysym.mod & KMOD_SHIFT);
+            want_reset = cold ? 2 : 1;
+            return;
+        }
         if (k->keysym.scancode == SDL_SCANCODE_F12) { want_shot = true; return; }
     }
     if (k->keysym.scancode == SDL_SCANCODE_F11 || k->keysym.scancode == SDL_SCANCODE_F12) return;
@@ -88,7 +93,7 @@ static void key_event(const SDL_KeyboardEvent *k)
 }
 
 /* Pump events and draw one frame. Returns false when the window is closed. */
-bool gui_frame(bool *reset_req, bool *shot_req)
+bool gui_frame(int *reset_req, bool *shot_req)
 {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
@@ -97,7 +102,8 @@ bool gui_frame(bool *reset_req, bool *shot_req)
     }
     *reset_req = want_reset;
     *shot_req = want_shot;
-    want_reset = want_shot = false;
+    want_reset = 0;
+    want_shot = false;
 
     int w, h;
     int border = g_vidlatch >> 4;

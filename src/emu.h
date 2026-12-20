@@ -110,7 +110,8 @@ size_t emu_keys_queued(void);
 
 /* ---- gui.c ---- */
 bool gui_init(void);
-bool gui_frame(bool *reset_req, bool *shot_req);
+/* *reset_req: 0 none, 1 warm reset (F11), 2 power cycle (Ctrl+Shift+F11). */
+bool gui_frame(int *reset_req, bool *shot_req);
 void gui_shutdown(void);
 
 /* ---- video.c ---- */
