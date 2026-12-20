@@ -1,0 +1,288 @@
+/* Applix 1616 emulator: command line, scheduler, debug aids. */
+#define _GNU_SOURCE
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "emu.h"
+#include "m68k.h"
+#include "musashi_hooks.h"
+
+bool g_log_io;
+extern u32 g_scc_char_cycles;
+
+static u64 base_cycles;
+static bool in_cpu;
+static volatile sig_atomic_t quit_flag;
+static bool stop_requested;
+
+#define TRACE_MAX 4096
+static u32 trace_ring[TRACE_MAX];
+static unsigned trace_pos;
+static int trace_tail;
+static bool trace_all;
+static u32 break_pc = 0xFFFFFFFFu;
+static u64 trace_from;
+
+/* Scripted typing: ASCII to XT (set 1) scan codes, with shift for capitals and symbols. */
+static const char *kb_plain = "\0\0001234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+static const char *kb_shift = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+static char type_buf[4096];
+static size_t type_len, type_pos;
+static u64 type_at, type_next;
+static bool ascii_to_xt(char ch, u8 *code, bool *shift)
+{
+    for (int i = 1; i < 58; i++) {
+        if (kb_plain[i] == ch && ch) { *code = (u8)i; *shift = false; return true; }
+        if (kb_shift[i] == ch && ch) { *code = (u8)i; *shift = true; return true; }
+    }
+    return false;
+}
+
+static void type_service(u64 now)
+{
+    if (type_pos >= type_len || now < type_at || now < type_next || via_key_queued() > 8) return;
+    char ch = type_buf[type_pos++];
+    u8 code;
+    bool sh;
+    if (!ascii_to_xt(ch, &code, &sh)) return;
+    if (sh) via_key_push(0x2A);   /* left shift make */
+    via_key_push(code);
+    via_key_push(code | 0x80);
+    if (sh) via_key_push(0xAA);   /* left shift break */
+    type_next = now + CPU_HZ / 25;
+}
+
+u64 emu_now(void) { return base_cycles + (in_cpu ? (u64)m68k_cycles_run() : 0); }
+
+void emu_log(const char *fmt, ...)
+{
+    va_list ap;
+    fprintf(stderr, "[%10llu pc=%06x] ", (unsigned long long)emu_now(), m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+
+void irq_update(void)
+{
+    int level = scc_irq() ? 3 : via_irq() ? 2 : 0;
+    m68k_set_irq(level);
+}
+
+int cpu_int_ack(int level)
+{
+    (void)level;
+    return M68K_INT_ACK_AUTOVECTOR;
+}
+
+void cpu_reset_instr(void)
+{
+    /* The RESET instruction pulses the system reset line: the VIA resets. */
+    if (g_log_io) emu_log("RESET instruction");
+    via_reset();
+}
+
+void cpu_instr_hook(unsigned int pc)
+{
+    pc &= 0xFFFFFF;
+    if (trace_tail) trace_ring[trace_pos++ % TRACE_MAX] = pc;
+    if (trace_all && emu_now() >= trace_from) {
+        char buf[128];
+        m68k_disassemble(buf, pc, M68K_CPU_TYPE_68000);
+        fprintf(stderr, "%10llu %06x  %s\n", (unsigned long long)emu_now(), pc, buf);
+    }
+    if (pc == break_pc) {
+        stop_requested = true;
+        m68k_end_timeslice();
+    }
+}
+
+static void warm_reset(void)
+{
+    /* Reset button: RAM and CRTC registers keep their contents (the OS uses that to tell level 0 resets apart). */
+    bus_reset();
+    via_reset();
+    scc_reset();
+    m68k_pulse_reset();
+}
+
+static void on_signal(int s) { (void)s; quit_flag = 1; }
+
+static void print_regs(void)
+{
+    fprintf(stderr, "PC=%06x SR=%04x SP=%08x USP=%08x\n", m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF,
+            m68k_get_reg(NULL, M68K_REG_SR), m68k_get_reg(NULL, M68K_REG_SP), m68k_get_reg(NULL, M68K_REG_USP));
+    for (int i = 0; i < 8; i++)
+        fprintf(stderr, "D%d=%08x  A%d=%08x\n", i, m68k_get_reg(NULL, M68K_REG_D0 + i), i,
+                m68k_get_reg(NULL, M68K_REG_A0 + i));
+}
+
+static void print_trace_tail(void)
+{
+    if (!trace_tail) return;
+    unsigned n = trace_pos < (unsigned)trace_tail ? trace_pos : (unsigned)trace_tail;
+    fprintf(stderr, "--- last %u instructions ---\n", n);
+    for (unsigned i = trace_pos - n; i != trace_pos; i++) {
+        u32 pc = trace_ring[i % TRACE_MAX];
+        char buf[128];
+        m68k_disassemble(buf, pc, M68K_CPU_TYPE_68000);
+        fprintf(stderr, "%06x  %s\n", pc, buf);
+    }
+}
+
+static void usage(const char *a0)
+{
+    fprintf(stderr,
+            "usage: %s [options]\n"
+            "  --rom-h FILE --rom-l FILE   ROM halves (default rom/1616_U25H.rom, rom/1616_U26L.rom)\n"
+            "  --ram-exp N                 expansion RAM in MB (0-4, default 0)\n"
+            "  --dip HEX                   input port switch bits (default b0: run mode, console on video)\n"
+            "  --serial-a SPEC --serial-b SPEC   null | stdio | pty | tcp:PORT | file:PATH\n"
+            "  --baud N                    serial character rate (0 = very fast)\n"
+            "  --cycles N | --seconds S    stop after N CPU cycles / S emulated seconds\n"
+            "  --headless                  no window (default: SDL window, paced to real time)\n"
+            "  --realtime                  pace to 7.5 MHz even when headless\n"
+            "  --dump-fb FILE.ppm          write the display at exit\n"
+            "  --dump-fb-at S:FILE.ppm     write the display at S emulated seconds (repeatable)\n"
+            "  --keys TEXT --keys-at S     type TEXT (\\n = Return) after S emulated seconds\n"
+            "  --log-io                    log peripheral accesses and bus errors\n"
+            "  --trace-tail N              print the last N instructions at exit\n"
+            "  --trace-from CYCLES         disassemble every instruction from then on (stderr)\n"
+            "  --break ADDR                stop at an address (hex)\n",
+            a0);
+}
+
+int main(int argc, char **argv)
+{
+    const char *roh = "rom/1616_U25H.rom", *rol = "rom/1616_U26L.rom";
+    const char *sa = "null", *sb = "null", *dump = NULL;
+    int expmb = 0;
+    u64 limit = 0;
+    bool realtime = false, headless = false, gui = false;
+    unsigned long last_frame = 0;
+    int shot_n = 0;
+    u8 dip = 0xB0;
+    struct { u64 at; const char *path; bool done; } shots[8];
+    int nshots = 0;
+
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        const char *n = (i + 1 < argc) ? argv[i + 1] : NULL;
+#define OPT(s) (!strcmp(a, s) && n && ++i)
+        if (OPT("--rom-h")) roh = n;
+        else if (OPT("--rom-l")) rol = n;
+        else if (OPT("--ram-exp")) expmb = atoi(n);
+        else if (OPT("--dip")) dip = (u8)strtoul(n, NULL, 16);
+        else if (OPT("--serial-a")) sa = n;
+        else if (OPT("--serial-b")) sb = n;
+        else if (OPT("--baud")) { long b = atol(n); g_scc_char_cycles = b > 0 ? (u32)(CPU_HZ * 10L / b) : 100; }
+        else if (OPT("--cycles")) limit = strtoull(n, NULL, 0);
+        else if (OPT("--seconds")) limit = (u64)(atof(n) * CPU_HZ);
+        else if (!strcmp(a, "--realtime")) realtime = true;
+        else if (!strcmp(a, "--headless")) headless = true;
+        else if (OPT("--dump-fb")) dump = n;
+        else if (OPT("--dump-fb-at") && nshots < 8) {
+            shots[nshots].at = (u64)(atof(n) * CPU_HZ);
+            const char *c = strchr(n, ':');
+            shots[nshots].path = c ? c + 1 : "shot.ppm";
+            shots[nshots++].done = false;
+        } else if (OPT("--keys")) {
+            for (const char *p = n; *p && type_len < sizeof type_buf; p++) {
+                if (p[0] == '\\' && p[1] == 'n') { type_buf[type_len++] = '\n'; p++; }
+                else type_buf[type_len++] = *p;
+            }
+        }
+        else if (OPT("--keys-at")) type_at = (u64)(atof(n) * CPU_HZ);
+        else if (!strcmp(a, "--log-io")) g_log_io = true;
+        else if (OPT("--trace-tail")) trace_tail = atoi(n);
+        else if (OPT("--trace-from")) { trace_all = true; trace_from = strtoull(n, NULL, 0); }
+        else if (OPT("--break")) break_pc = (u32)strtoul(n, NULL, 16);
+        else { usage(argv[0]); return 2; }
+    }
+    if (expmb < 0 || expmb > 4) { fprintf(stderr, "--ram-exp must be 0 to 4\n"); return 2; }
+
+    bus_init(expmb);
+    bus_set_dip(dip);
+    if (!bus_load_rom(roh, rol)) {
+        fprintf(stderr, "cannot load ROMs %s %s\n", roh, rol);
+        return 1;
+    }
+    serial_backend *ba = serial_open(sa), *bb = serial_open(sb);
+    if (!ba || !bb) return 1;
+    scc_attach(1, ba);
+    scc_attach(0, bb);
+    fprintf(stderr, "serial A: %s, serial B: %s\n", serial_describe(ba), serial_describe(bb));
+
+    if (!headless) { gui = gui_init(); if (gui) realtime = true; }
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+
+    m68k_init();
+    m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+    bus_reset();
+    crtc_reset();
+    via_reset();
+    scc_reset();
+    m68k_pulse_reset(); /* reads SP and PC through the ROM overlay */
+    fprintf(stderr, "reset: PC=%06x SP=%08x\n", m68k_get_reg(NULL, M68K_REG_PC) & 0xFFFFFF,
+            m68k_get_reg(NULL, M68K_REG_SP));
+
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    u64 line_acc = 0;
+    while (!quit_flag && !stop_requested && (!limit || base_cycles < limit)) {
+        in_cpu = true;
+        int used = m68k_execute(LINE_CYCLES);
+        in_cpu = false;
+        if (used <= 0) used = LINE_CYCLES;
+        base_cycles += (u64)used;
+        for (line_acc += (u64)used; line_acc >= LINE_CYCLES; line_acc -= LINE_CYCLES) crtc_advance_line();
+        via_advance(base_cycles);
+        scc_advance(base_cycles);
+        type_service(base_cycles);
+        irq_update();
+        for (int i = 0; i < nshots; i++)
+            if (!shots[i].done && base_cycles >= shots[i].at) {
+                shots[i].done = true;
+                if (!video_write_ppm(shots[i].path)) fprintf(stderr, "cannot render display to %s\n", shots[i].path);
+            }
+        if (crtc_frames() != last_frame) {
+            last_frame = crtc_frames();
+            if (gui) {
+                bool rst, shot;
+                if (!gui_frame(&rst, &shot)) quit_flag = 1;
+                if (rst) warm_reset();
+                if (shot) {
+                    char name[64];
+                    snprintf(name, sizeof name, "shot%03d.ppm", shot_n++);
+                    if (video_write_ppm(name)) fprintf(stderr, "wrote %s\n", name);
+                }
+            }
+            if (realtime) {
+                struct timespec now;
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                double real = (now.tv_sec - t0.tv_sec) + (now.tv_nsec - t0.tv_nsec) * 1e-9;
+                double want = (double)base_cycles / CPU_HZ;
+                if (want > real) {
+                    struct timespec d = { 0, (long)((want - real) * 1e9) };
+                    nanosleep(&d, NULL);
+                }
+            }
+        }
+    }
+
+    fprintf(stderr, "stopped after %llu cycles (%.3f s emulated), %lu frames\n", (unsigned long long)base_cycles,
+            (double)base_cycles / CPU_HZ, crtc_frames());
+    print_regs();
+    print_trace_tail();
+    if (dump && !video_write_ppm(dump)) fprintf(stderr, "cannot render display to %s\n", dump);
+    if (gui) gui_shutdown();
+    serial_close(ba);
+    serial_close(bb);
+    return 0;
+}

@@ -1,0 +1,85 @@
+/* Applix 1616 emulator: shared declarations */
+#ifndef EMU_H
+#define EMU_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define CPU_HZ 7500000u
+#define E_DIVIDER 10u        /* E clock = CPU clock / 10 */
+#define LINE_CYCLES 480u     /* 7.5 MHz / 15625 Hz */
+
+/* ---- time (emu.c / main.c) ---- */
+u64 emu_now(void);           /* CPU cycles since power on */
+extern bool g_log_io;
+void emu_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void irq_update(void);
+
+/* ---- bus.c ---- */
+void bus_init(int expansion_mb);
+bool bus_load_rom(const char *high_path, const char *low_path);
+void bus_reset(void);
+u8 bus_peek8(u32 addr);      /* no side effects, no bus errors; 0xFF if unmapped */
+u32 obram_base(void);
+const u8 *obram(void);       /* 512 KB on-board RAM */
+u8 *bus_ram_ptr(u32 addr, u32 len); /* host pointer into RAM, or NULL */
+extern u8 g_vidlatch, g_centlatch, g_daclatch, g_amuxlatch;
+extern u8 g_palette[4];
+extern u8 g_dip;             /* input port bits 7..2, see docs */
+void bus_set_dip(u8 v);
+
+/* ---- via6522.c ---- */
+void via_reset(void);
+u8 via_read(int reg);
+void via_write(int reg, u8 v);
+void via_advance(u64 now);   /* catch timers up to 'now' */
+bool via_irq(void);
+void via_set_ca2(bool level); /* vertical sync (the OS clears IFR bit 0 in its vsync handler) */
+void via_key_push(u8 scancode);
+int via_key_queued(void);
+bool via_mode640(void);
+u8 via_pra_out(void);
+
+/* ---- scc8530.c ---- */
+void scc_reset(void);
+u8 scc_read(int chan, int data);
+void scc_write(int chan, int data, u8 v);
+void scc_advance(u64 now);
+bool scc_irq(void);
+/* Host side of each channel (0 = B, 1 = A). */
+typedef struct serial_backend serial_backend;
+void scc_attach(int chan, serial_backend *sb);
+
+/* ---- serial.c ---- */
+serial_backend *serial_open(const char *spec); /* "null", "stdio", "pty", "tcp:PORT", "file:PATH" */
+int serial_read(serial_backend *sb);           /* -1 if nothing */
+void serial_write(serial_backend *sb, u8 c);
+void serial_close(serial_backend *sb);
+const char *serial_describe(serial_backend *sb);
+
+/* ---- crtc6845.c ---- */
+void crtc_reset(void);
+u8 crtc_read(int rs);
+void crtc_write(int rs, u8 v);
+void crtc_advance_line(void);       /* called once per scan line */
+u8 crtc_reg(int n);
+int crtc_frame_lines(void);
+unsigned long crtc_frames(void);
+
+/* ---- gui.c ---- */
+bool gui_init(void);
+bool gui_frame(bool *reset_req, bool *shot_req);
+void gui_shutdown(void);
+
+/* ---- video.c ---- */
+/* Render the display into 32-bit 0x00RRGGBB pixels. Returns width/height. */
+int video_render(u32 *pixels, int max_w, int max_h, int *w, int *h);
+bool video_write_ppm(const char *path);
+
+#endif

@@ -1,0 +1,240 @@
+/* Address decode, RAM, ROM and the latch space of the Applix 1616.
+ *
+ * Sources: Hardware manual chapter 3 (memory map) and chapter 4 (EPROMs, RAMs),
+ * ksrc/ssrom/as.as (RAM sizing and bus error probes).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "emu.h"
+#include "m68k.h"
+
+#define ONBOARD_SIZE 0x80000u
+#define ROM_SIZE 0x20000u
+
+static u8 rom[ROM_SIZE];
+static u8 onboard[ONBOARD_SIZE];
+static u8 *expram;          /* expansion RAM, exp_mb megabytes */
+static int exp_mb;
+static bool overlay = true; /* ROM answers everywhere after reset until the first write */
+
+u8 g_vidlatch, g_centlatch, g_daclatch, g_amuxlatch;
+u8 g_palette[4];
+u8 g_dip = 0xB0;            /* bit7 run mode, bit6 clear = video console, bits5-4 = RAM disk size */
+
+/* Reading a write-only or unconnected lane: the bus floats high. */
+#define FLOAT8 0xFF
+
+void bus_init(int expansion_mb)
+{
+    free(expram);
+    exp_mb = expansion_mb;
+    expram = expansion_mb ? calloc((size_t)expansion_mb, 1u << 20) : NULL;
+    memset(onboard, 0, sizeof onboard);
+}
+
+bool bus_load_rom(const char *high_path, const char *low_path)
+{
+    u8 *h = malloc(ROM_SIZE / 2), *l = malloc(ROM_SIZE / 2);
+    FILE *fh = fopen(high_path, "rb"), *fl = fopen(low_path, "rb");
+    bool ok = h && l && fh && fl && fread(h, 1, ROM_SIZE / 2, fh) == ROM_SIZE / 2 &&
+              fread(l, 1, ROM_SIZE / 2, fl) == ROM_SIZE / 2;
+    if (ok)
+        for (u32 i = 0; i < ROM_SIZE / 2; i++) {
+            rom[2 * i] = h[i];     /* U25H: even addresses (D8-D15) */
+            rom[2 * i + 1] = l[i]; /* U26L: odd addresses (D0-D7) */
+        }
+    if (fh) fclose(fh);
+    if (fl) fclose(fl);
+    free(h);
+    free(l);
+    return ok;
+}
+
+void bus_reset(void)
+{
+    overlay = true;
+    g_vidlatch = g_centlatch = g_daclatch = g_amuxlatch = 0;
+    memset(g_palette, 0, sizeof g_palette);
+}
+
+void bus_set_dip(u8 v) { g_dip = v; }
+u32 obram_base(void) { return (u32)exp_mb << 20; }
+const u8 *obram(void) { return onboard; }
+
+/* The first megabyte slot at or after the expansion RAM holds the 512 KB
+ * on-board RAM; the 19 address lines it uses make it appear twice in the slot
+ * (the RAM sizing code in as.as depends on this). */
+static inline u8 *ram_at(u32 a)
+{
+    u32 mb = a >> 20;
+    if ((int)mb < exp_mb) return expram + a;
+    if ((int)mb == exp_mb && mb <= 4) return onboard + (a & (ONBOARD_SIZE - 1));
+    return NULL;
+}
+
+u8 *bus_ram_ptr(u32 addr, u32 len)
+{
+    u8 *p = ram_at(addr & 0xFFFFFF);
+    if (!p || len == 0) return p;
+    u8 *q = ram_at((addr + len - 1) & 0xFFFFFF);
+    return (q && q - p == (long)(len - 1)) ? p : NULL;
+}
+
+/* ---- peripheral byte accesses ---- */
+
+enum { R_OK, R_BERR };
+
+static int io_read8(u32 a, u8 *out)
+{
+    u32 top = a >> 20;
+    if (top == 6) { *out = FLOAT8; return R_OK; } /* latches are write only */
+    /* top == 7: bits 8,7 select the device; the rest repeat every 512 bytes */
+    switch ((a >> 7) & 3) {
+    case 0: /* SCC on the upper lane: A1 = data/control, A2 = channel A/B */
+        *out = (a & 1) ? FLOAT8 : scc_read((a >> 2) & 1, (a >> 1) & 1);
+        break;
+    case 1: /* input port on the lower lane */
+        *out = (a & 1) ? g_dip : FLOAT8;
+        break;
+    case 2: /* VIA on the upper lane, registers 2 bytes apart */
+        *out = (a & 1) ? FLOAT8 : via_read((a >> 1) & 15);
+        break;
+    default: /* CRTC: A1 selects data register */
+        *out = (a & 1) ? FLOAT8 : crtc_read((a >> 1) & 1);
+        break;
+    }
+    irq_update();
+    return R_OK;
+}
+
+static void io_write8(u32 a, u8 v)
+{
+    u32 top = a >> 20;
+    if (top == 6) {
+        if (a & 1) { /* latches on the lower lane, A8-A7 select */
+            switch ((a >> 7) & 3) {
+            case 0: g_centlatch = v; break;
+            case 1: g_daclatch = v; break;
+            case 2: g_vidlatch = v; break;
+            default: g_amuxlatch = v; break;
+            }
+        } else { /* palette entries 0-3 at 600000/20/40/60, upper lane */
+            g_palette[(a >> 5) & 3] = v & 15;
+        }
+        if (g_log_io) emu_log("LATCH %06x <- %02x", a, v);
+        return;
+    }
+    switch ((a >> 7) & 3) {
+    case 0: if (!(a & 1)) scc_write((a >> 2) & 1, (a >> 1) & 1, v); break;
+    case 1: break; /* input port is read only */
+    case 2: if (!(a & 1)) via_write((a >> 1) & 15, v); break;
+    default: if (!(a & 1)) crtc_write((a >> 1) & 1, v); break;
+    }
+    irq_update();
+}
+
+/* ---- the CPU-facing accesses; Musashi calls these ---- */
+
+static inline bool berr_unmapped(u32 a, int write)
+{
+    if (g_log_io) emu_log("BUSERR %s %06x", write ? "write" : "read", a);
+    m68k_pulse_bus_error(); /* does not return */
+    return true;
+}
+
+static inline u8 read_byte(u32 a)
+{
+    a &= 0xFFFFFF;
+    if (overlay) return rom[a & (ROM_SIZE - 1)];
+    u8 *p = ram_at(a);
+    if (p) return *p;
+    switch (a >> 20) {
+    case 5: return rom[a & (ROM_SIZE - 1)];
+    case 6:
+    case 7: {
+        u8 v;
+        io_read8(a, &v);
+        return v;
+    }
+    }
+    berr_unmapped(a, 0);
+    return 0;
+}
+
+static inline void write_byte(u32 a, u8 v)
+{
+    a &= 0xFFFFFF;
+    overlay = false; /* any write restores the normal memory map */
+    u8 *p = ram_at(a);
+    if (p) { *p = v; return; }
+    switch (a >> 20) {
+    case 5: return; /* ROM: write has no effect (but ended the overlay) */
+    case 6:
+    case 7: io_write8(a, v); return;
+    }
+    berr_unmapped(a, 1);
+}
+
+u8 bus_peek8(u32 a)
+{
+    a &= 0xFFFFFF;
+    if (overlay) return rom[a & (ROM_SIZE - 1)];
+    u8 *p = ram_at(a);
+    if (p) return *p;
+    if ((a >> 20) == 5) return rom[a & (ROM_SIZE - 1)];
+    return 0xFF;
+}
+
+unsigned int m68k_read_memory_8(unsigned int a) { return read_byte(a); }
+
+unsigned int m68k_read_memory_16(unsigned int a)
+{
+    a &= 0xFFFFFF;
+    u8 *p;
+    if (!overlay && (p = ram_at(a)) != NULL) return (p[0] << 8) | p[1];
+    if (overlay || (a >> 20) == 5) return (rom[a & (ROM_SIZE - 1)] << 8) | rom[(a + 1) & (ROM_SIZE - 1)];
+    if ((a >> 20) == 6 || (a >> 20) == 7) {
+        u8 hi = read_byte(a), lo = read_byte(a + 1);
+        return (hi << 8) | lo;
+    }
+    berr_unmapped(a, 0);
+    return 0;
+}
+
+unsigned int m68k_read_memory_32(unsigned int a)
+{
+    unsigned int hi = m68k_read_memory_16(a);
+    return (hi << 16) | m68k_read_memory_16(a + 2);
+}
+
+void m68k_write_memory_8(unsigned int a, unsigned int v) { write_byte(a, (u8)v); }
+
+void m68k_write_memory_16(unsigned int a, unsigned int v)
+{
+    a &= 0xFFFFFF;
+    u8 *p;
+    overlay = false;
+    if ((p = ram_at(a)) != NULL) { p[0] = (u8)(v >> 8); p[1] = (u8)v; return; }
+    switch (a >> 20) {
+    case 5: return;
+    case 6:
+    case 7: write_byte(a, (u8)(v >> 8)); write_byte(a + 1, (u8)v); return;
+    }
+    berr_unmapped(a, 1);
+}
+
+void m68k_write_memory_32(unsigned int a, unsigned int v)
+{
+    m68k_write_memory_16(a, v >> 16);
+    m68k_write_memory_16(a + 2, v & 0xFFFF);
+}
+
+/* The disassembler must not cause bus errors or side effects. */
+unsigned int m68k_read_disassembler_8(unsigned int a) { return bus_peek8(a); }
+unsigned int m68k_read_disassembler_16(unsigned int a) { return (bus_peek8(a) << 8) | bus_peek8(a + 1); }
+unsigned int m68k_read_disassembler_32(unsigned int a)
+{
+    return (m68k_read_disassembler_16(a) << 16) | m68k_read_disassembler_16(a + 2);
+}

@@ -1,0 +1,210 @@
+# Applix 1616 emulator: design
+
+Status: phases 0 to 2 are built (see "Status and findings" at the end).
+Phases 3 and 4 are not started.
+
+## Goal
+
+A faithful emulator of the Applix 1616 that boots 1616/OS from the ROM pair in
+`rom/`, runs its software, and ultimately boots from SCSI disk images through
+the memory-mapped NCR5380 on the RAM expansion board.
+
+Decisions so far:
+
+- Language: C. CPU core: Musashi (vendored in `vendor/musashi`, MIT licence).
+  Display, keyboard and timing: SDL2 (2.30.0 installed).
+- Target: 68000 at 7.5 MHz, 512 KB on-board RAM, optionally 1 to 4 MB
+  expansion RAM, 128 KB ROM.
+- Out of scope: the expansion board's MMU (never used), the 68010 / 15 MHz
+  variant, the 34010 card, the 960x512 MGR video mode, cassette, and the Z80
+  disk controller card (SSDCC) is out of scope for phases 0 to 2 but may be
+  required for the SCSI goal; see open item 1.
+
+Sources used: `docs/Applix-1616-Hardware-and-Construction-Manual` (chapters 3
+and 4), `docs/Applix-SCSI_and_memory_board.htm`, `ksrc/include/hwdefs.h`,
+`ksrc/include/5380.h`, and the ROM image itself (reset vectors checked).
+
+## Memory map (from the hardware manual, section 3)
+
+| Range | Device |
+|---|---|
+| `000000`-`07FFFF` | On-board RAM (512 KB), includes the video page |
+| `000000`-`3FFFFF` | Expansion RAM; on-board RAM then moves up by the expansion size (400000 with 4 MB) |
+| `500000`-`5FFFFF` | ROM (128 KB, repeated through the megabyte; to confirm) |
+| `600000`-`6FFFFF` | Latches and palette (write only, odd byte addresses) |
+| `700000`-`7FFFFF` | SCC, input port, VIA, CRTC (partially decoded) |
+| `800000`-`FFBFFF` | Searched by the OS every `$4000` for external ROMs |
+| `FFDE00`-`FFDFFF` | Memory board NCR5380 SCSI controller |
+| `FFFFC0`-`FFFFFF` | SSDCC ports (not emulated at first) |
+
+Peripheral details:
+
+- `600001` centronics latch, `600081` DAC latch, `600101` video latch,
+  `600181` analogue mux latch. `600000/20/40/60` are palette entries 0 to 3.
+- `700000/2/4/6` SCC B control, B data, A control, A data. `700081` input
+  port (DIP switches, joystick, cassette, comparator). `700100` VIA (16
+  registers on even addresses, repeated every 512 bytes). `700180/182` CRTC
+  address and data.
+- The 1616/OS "shadow registers" in RAM near `$300` hold copies of the
+  write-only latches. They are software, not hardware.
+
+## Behaviours the emulator must get right
+
+1. **Boot overlay.** From reset until the first CPU write, the ROM answers at
+   every address, so the CPU reads SP and PC from the ROM. The ROM's initial SP
+   is `$300` and PC is `$500008`. After the first write the normal map
+   applies.
+2. **Bus errors for unmapped addresses.** Hardware times out an access with no
+   DTACK and raises a bus error. The OS scans `$800000` to `$FFC000` for
+   external ROMs, so unmapped reads must raise a bus error, not return
+   `$FF` or zero. Missing optional cards (SSDCC, SCSI board) must behave this
+   way.
+3. **Interrupts (autovectored).** Level 2 VIA, level 3 SCC, level 4 cassette
+   (not emulated). The 68000 takes a 3-bit level on IPL0 to IPL2; the emulator
+   keeps the highest pending level and updates it whenever a source changes.
+4. **Byte lane rules.** SCC and VIA sit on the upper data byte (even
+   addresses); latches and the input port on the lower byte (odd addresses).
+   The bus layer must present the correct lane for byte, word and long
+   accesses.
+5. **Video and DRAM refresh.** The frame buffer is ordinary RAM. The emulator
+   reads it at display time; wait-state contention with the video circuit is
+   ignored in the first version.
+
+## Components
+
+| Module | Emulates | Notes |
+|---|---|---|
+| `bus.c` | Address decode, RAM, ROM, overlay, bus errors | Single table-driven decode; Musashi callbacks call into it |
+| `cpu` (Musashi) | 68000 | Cycle-counted `m68k_execute()` slices |
+| `via6522.c` | 6522 VIA | Timers 1 and 2 on the E clock (CPU clock / 10), shift register (keyboard), port A control bits, CA2 = vsync, CB1/CB2 = keyboard |
+| `scc8530.c` | Z8530 | Both channels; channel to host via pty, TCP or stdio. Interrupt vector simulated by the OS, so no vector register is needed |
+| `crtc6845.c` | 6845 | Registers 0 to 13; supplies hsync/vsync timing and the vsync interrupt (about 50 Hz) |
+| `video.c` | Frame buffer to window | 320x200 at 16 colours or 640x200 at 4 of 16 colours through the palette; border colour; page base from the video latch |
+| `kbd.c` | XT keyboard | SDL key to XT scan code; delivered through the VIA shift register |
+| `ncr5380.c` | NCR5380 | Register file at `FFDE00`, including the pseudo-DMA ports at `+$100` and `+$180`. Initiator-only |
+| `scsi_disk.c` | SCSI target | Raw image file; INQUIRY, TEST UNIT READY, REQUEST SENSE, READ/WRITE (6 and 10), READ CAPACITY, MODE SENSE |
+| `sound.c` | DAC and mux | Low priority; stub first |
+| `debug.c` | Monitor | Breakpoints, memory and register dump, trace log, disassembly via Musashi |
+| `main.c` | Command line, scheduler | Options for ROM paths, RAM size, SCSI images, headless mode, serial target |
+
+### Timing model
+
+The scheduler runs the CPU in one-scanline slices (64 microseconds, about 480
+CPU cycles at 7.5 MHz). After each slice the CRTC, VIA timers and SCC are
+advanced by the elapsed cycles, and the interrupt level is recalculated. The
+main loop paces to real time using SDL ticks, with an option to run unthrottled.
+
+### Headless mode and testing
+
+- `SDL_VIDEODRIVER=dummy` and a flag to write the frame buffer to a PPM/PNG
+  file at a given time or on exit, so the boot can be tested without a display.
+- Unit tests for the VIA, SCC, CRTC and NCR5380 register behaviour, and for the
+  SCSI target using small generated images.
+- A scripted boot test: run for N cycles, check that the console banner text
+  appears on the serial channel or in a captured frame.
+
+### SCSI boot path
+
+1. Expansion RAM (1 to 4 MB) and the SCSI controller are enabled by command
+   line options (`--ram 1M`, `--scsi 0=disk.img`). On-board RAM moves up as the
+   manual describes.
+2. The OS drives the 5380 as an initiator: arbitration, selection, command,
+   data, status, message. The emulated bus is a state machine for one target.
+3. Block transfers use the pseudo-DMA ports. The first version treats DRQ as
+   always ready.
+4. Boot flow per the manual: the OS searches `/RD`, `/F0`, `/F1`, `/H0`, `/H1`
+   for a bootable root block, loads the boot block to `$3C00` and jumps to it.
+   Which device the ROM can reach through the memory board SCSI is an open
+   item (below).
+
+## Phases
+
+| Phase | Result | Estimated credits |
+|---|---|---|
+| 0 | Repo layout, vendored Musashi, Makefile, ROM loading and interleave, this design confirmed | 6 to 9 |
+| 1 | Boots in the ROM, serial console on a pty or stdio, VIA/SCC/CRTC working, framebuffer dump | 15 to 25 |
+| 2 | SDL window, palette, 320/640 modes, XT keyboard | 8 to 14 |
+| 3 | Expansion RAM, NCR5380 and SCSI disk target, boot from an image | 15 to 25 |
+| 4 | Debugger, sound, polish; optional SSDCC/Z80 | not estimated |
+
+Estimates follow the 0.6 credits per round trip rule, plus 50% for the new
+library. The main risk is the ROM's hardware probing at boot (unknown until
+phase 1 runs).
+
+## Status and findings
+
+Built and tested (`make test`):
+
+- Phase 0: Musashi vendored in `vendor/musashi` (configured from the Makefile,
+  sources untouched), ROM interleave, memory map, boot overlay.
+- Phase 1: the real ROM boots to the 1616/OS V4.5a banner, passes its ROM
+  checksum, sizes RAM, probes for the disk controller and expansion boards (bus
+  errors), and reaches the `/rd>` shell with the RAM disk. VIA, SCC and CRTC
+  work to the level the OS needs. The shell responds on the video console and
+  on the SCC serial channels.
+- Phase 2: SDL window (4:3, border colour from the video latch), XT keyboard
+  through the VIA shift register, F11 warm reset, F12 screenshot. `--headless`
+  runs without a window.
+
+Findings that differ from, or are missing in, the hardware manual:
+
+- Vertical sync goes to VIA **CA2**, not CA1. `vsint.c` clears IFR bit 0 and the
+  OS enables `IER` bit 0. CA1 is the printer acknowledge.
+- The shift register holds the **bit-reversed** scan code (`kbdriver.c` calls
+  `revbyte`). A keyboard reset (PA6 released) is answered with `0xAA`.
+- On-board RAM appears twice in its 1 MB slot (19 address lines). The RAM sizing
+  code in `as.as` relies on it to detect the absence of a 1 MB expansion.
+- Input port: bit 7 is the run/test switch (1 = run), bit 6 sends the console to
+  SCC channel A when set, bits 5 and 4 set the RAM disk size. The default is
+  `$B0` (run, video console, 24 KB RAM disk). `--dip` changes it.
+- 320 mode: the even pixel is the high nibble. 640 mode: leftmost pixel in the
+  top two bits. Scan lines of a character row are interleaved in 8 KB banks.
+
+Known limitations:
+
+- Musashi builds a 68010-style stack frame for bus errors. The OS probe code
+  restores the stack itself, so this has no effect so far, but a bus error
+  handler that reads the frame would see wrong data.
+- No wait-state or video contention timing. CPU speed is the nominal 7.5 MHz.
+- SCC: no modem status interrupts, break, or DPLL; one fixed character time
+  (`--baud`).
+- VIA: no pulse counting on PB6, no PB7 timer output, CB1/CB2 not modelled
+  (the shift register is loaded directly).
+- CRTC status register and light pen are not modelled.
+- Cassette, DAC audio and the Centronics port are latches only. Nothing reads
+  their output.
+
+Next: phase 3, once the route for the first boot device is chosen (open item 1).
+
+## Open items
+
+1. **SCSI boot path (found in `ksrc/ssrom`, ROM V4.5a).** The ROM contains
+   only the SSDCC driver (`ssdd_init()` in `mon.c`), which serves `/F0`, `/F1`,
+   `/H0` and `/H1`. The driver for the memory board's 5380 (`scsidvr.c`) is a
+   memory-resident driver (MRD) that is not in the ROM image (the string "SCSI
+   disk code installed" is absent). It is loaded from a file called
+   `mrdrivers` on a device the ROM can already read. So a disk on the memory
+   board's SCSI cannot be the first boot device with this ROM. The options
+   are: (a) emulate the SSDCC, so `/H0` boots through its SCSI port and the
+   Z80 ROM in `docs/programmables/SSDCC V2.2`; (b) boot from a floppy image
+   (also needs the SSDCC) and load the MRD; (c) supply a small external ROM
+   at `$800000` or above (magic `12 B5 06 A7`, called at start + 4) that
+   installs the memory board driver; (d) a non-faithful shortcut in the
+   emulator. Needs your input on which controller the old drive used. This is
+   inferred from `mon.c`, `scsidvr.c` and the ROM strings; the ROM has not
+   been disassembled.
+2. **Disk image format.** Expected to be a raw sector dump (512-byte
+   sectors; the OS uses 1 KB blocks, two sectors each). Confirm when an image
+   exists. The two archives are the unpacked `docs/`, `ksrc/`, `pal/` and
+   `rom/` trees and contain no disk images.
+3. **Palette and latch data path.** Resolved for the emulator: the OS writes
+   bytes to the even palette addresses and the odd latch addresses
+   (`vdriver.c`), so the palette sits on the upper data lane and the latches on
+   the lower lane. Not checked against the PAL equations.
+4. **Input port bits.** Mostly resolved, see findings. Bits 5 and 4 (RAM disk
+   size) and the use of bits 2 and 3 (joystick) are not verified.
+5. **ROM mirror.** Unverified. The emulator repeats the 128 KB image across
+   `500000` to `5FFFFF` and the OS has not complained.
+6. **Z80 / SSDCC card.** Probably required for open item 1 (a). It needs a Z80
+   core, the SSDCC ROM (available in `docs/programmables`), a WD1772, the
+   Z80-side 5380 and a Z8530 for its serial ports. Not estimated yet.

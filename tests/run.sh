@@ -1,0 +1,35 @@
+#!/bin/sh
+# Smoke tests: boot the ROM headless and check the display and the serial console.
+# Usage: tests/run.sh [--update]   (--update rewrites the golden screen hash)
+set -e
+cd "$(dirname "$0")/.."
+EMU=build/emu1616
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+# 1. Video console: boot, type "help", compare the screen with the golden hash.
+timeout 120 $EMU --headless --seconds 14 --keys-at 8 --keys 'help\n' --dump-fb "$T/help.ppm" 2>/dev/null
+got=$(sha256sum "$T/help.ppm" | cut -d' ' -f1)
+if [ "$1" = "--update" ]; then echo "$got" > tests/help.sha256; echo "updated"; fi
+want=$(cat tests/help.sha256)
+[ "$got" = "$want" ] || { echo "FAIL video: screen hash $got, expected $want"; exit 1; }
+echo "ok   video console (boot, keyboard, help)"
+
+# 2. Serial console: switch 2 open sends the console to SCC channel A.
+timeout 120 $EMU --headless --dip f0 --serial-a "file:$T/a.txt" --seconds 6 2>/dev/null
+grep -q "/rd>" "$T/a.txt" || { echo "FAIL serial: no prompt on channel A"; exit 1; }
+echo "ok   serial console output on SCC channel A"
+
+# 3. Serial round trip: type "help" over TCP into channel A and read the command list.
+PORT=$((20000 + $$ % 20000))
+timeout 120 $EMU --headless --dip f0 --serial-a "tcp:$PORT" --seconds 12 2>/dev/null &
+EPID=$!
+if python3 tests/serial_roundtrip.py "$PORT"; then
+    echo "ok   serial round trip (TCP to SCC channel A)"
+else
+    kill $EPID 2>/dev/null || true
+    echo "FAIL serial: no reply to help"
+    exit 1
+fi
+kill $EPID 2>/dev/null || true
+wait $EPID 2>/dev/null || true
