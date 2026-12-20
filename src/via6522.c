@@ -23,6 +23,8 @@ static struct {
     bool t2armed;
     u64 last_e;  /* E cycles already applied */
     bool ca2;
+    bool pb7;      /* timer 1 square wave output */
+    bool casirq;   /* flip-flop U49: clocked by PB7, cleared by PA2 high */
     u8 kq[16];   /* keyboard scan codes waiting for the shift register */
     int kq_n;
 } v;
@@ -36,6 +38,8 @@ void via_reset(void)
 }
 
 static void update_irq_flag(void) { /* IFR bit 7 is derived */ }
+
+bool via_casirq(void) { return v.casirq; }
 
 bool via_irq(void) { (void)update_irq_flag; return (v.ifr & v.ier & 0x7F) != 0; }
 
@@ -88,9 +92,15 @@ void via_advance(u64 now)
         v.t1c = (int)c;
     } else if (v.acr & 0x40) { /* free run */
         long period = (long)v.t1l + 2;
-        c = ((c % period) + period) % period; /* position after wrap */
-        v.t1c = (int)c;
+        long k = ((-c - 1) / period) + 1; /* timeouts in this interval */
+        v.t1c = (int)(c + k * period);
         v.ifr |= I_T1;
+        if (v.acr & 0x80) { /* PB7 toggles at each timeout; its rising edge clocks U49 */
+            long rising = (k + (v.pb7 ? 0 : 1)) / 2;
+            v.pb7 = (k & 1) ? !v.pb7 : v.pb7;
+            /* /ECASWIRQ is PA2 driven low */
+            if (rising > 0 && (v.ddra & 4) && !(v.ora & 4)) v.casirq = true;
+        }
     } else { /* one shot */
         if (v.t1armed) { v.ifr |= I_T1; v.t1armed = false; }
         v.t1c = (int)(c & 0xFFFF);
@@ -147,6 +157,8 @@ void via_write(int reg, u8 d)
         v.ora = d;
         /* Releasing PA6 (KBRES) resets the keyboard, which answers 0xAA (self test passed) */
         if ((v.ddra & 0x40) && !(old & 0x40) && (d & 0x40)) via_key_push(0xAA);
+        /* PA2 (/ECASWIRQ) high holds the cassette write interrupt flip-flop cleared */
+        if ((v.ddra & 4) && (d & 4)) v.casirq = false;
         break;
     }
     case DDRB: v.ddrb = d; break;
@@ -157,6 +169,7 @@ void via_write(int reg, u8 d)
         v.t1l = (v.t1l & 0x00FF) | (d << 8);
         v.t1c = v.t1l;
         v.t1armed = true;
+        v.pb7 = false; /* PB7 goes low when timer 1 is started */
         v.ifr &= ~I_T1;
         break;
     case T1LH:

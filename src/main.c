@@ -12,6 +12,9 @@
 #include "musashi_hooks.h"
 
 bool g_log_io;
+u32 g_cpu_hz = 7500000u;
+u32 g_line_cycles = 480u;
+static int g_cpu_type = M68K_CPU_TYPE_68000;
 extern u32 g_scc_char_cycles;
 
 static u64 base_cycles;
@@ -70,7 +73,7 @@ void emu_log(const char *fmt, ...)
 
 void irq_update(void)
 {
-    int level = scc_irq() ? 3 : via_irq() ? 2 : 0;
+    int level = via_casirq() ? 4 : scc_irq() ? 3 : via_irq() ? 2 : 0;
     m68k_set_irq(level);
 }
 
@@ -93,7 +96,7 @@ void cpu_instr_hook(unsigned int pc)
     if (trace_tail) trace_ring[trace_pos++ % TRACE_MAX] = pc;
     if (trace_all && emu_now() >= trace_from) {
         char buf[128];
-        m68k_disassemble(buf, pc, M68K_CPU_TYPE_68000);
+        m68k_disassemble(buf, pc, g_cpu_type);
         fprintf(stderr, "%10llu %06x  %s\n", (unsigned long long)emu_now(), pc, buf);
     }
     if (pc == break_pc) {
@@ -130,7 +133,7 @@ static void print_trace_tail(void)
     for (unsigned i = trace_pos - n; i != trace_pos; i++) {
         u32 pc = trace_ring[i % TRACE_MAX];
         char buf[128];
-        m68k_disassemble(buf, pc, M68K_CPU_TYPE_68000);
+        m68k_disassemble(buf, pc, g_cpu_type);
         fprintf(stderr, "%06x  %s\n", pc, buf);
     }
 }
@@ -140,6 +143,8 @@ static void usage(const char *a0)
     fprintf(stderr,
             "usage: %s [options]\n"
             "  --rom-h FILE --rom-l FILE   ROM halves (default rom/1616_U25H.rom, rom/1616_U26L.rom)\n"
+            "  --cpu 68000|68010           processor (68000 = 7.5 MHz, 68010 = 15 MHz)\n"
+            "  --mhz N                     override the clock\n"
             "  --ram-exp N                 expansion RAM in MB (0-4, default 0)\n"
             "  --dip HEX                   input port switch bits (default b0: run mode, console on video)\n"
             "  --serial-a SPEC --serial-b SPEC   null | stdio | pty | tcp:PORT | file:PATH\n"
@@ -170,11 +175,27 @@ int main(int argc, char **argv)
     struct { u64 at; const char *path; bool done; } shots[8];
     int nshots = 0;
 
+    /* The clock is needed to convert times in the other options, so read it first. */
+    double mhz = 0;
+    for (int i = 1; i + 1 < argc; i++) {
+        if (!strcmp(argv[i], "--cpu")) {
+            if (!strcmp(argv[i + 1], "68010")) { g_cpu_type = M68K_CPU_TYPE_68010; if (mhz == 0) mhz = 15; }
+            else if (strcmp(argv[i + 1], "68000")) { usage(argv[0]); return 2; }
+        } else if (!strcmp(argv[i], "--mhz")) {
+            mhz = atof(argv[i + 1]);
+        }
+    }
+    if (mhz == 0) mhz = 7.5;
+    if (mhz < 1 || mhz > 40) { fprintf(stderr, "--mhz out of range\n"); return 2; }
+    g_cpu_hz = (u32)(mhz * 1e6);
+    g_line_cycles = (u32)(g_cpu_hz / 15625u);
+
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         const char *n = (i + 1 < argc) ? argv[i + 1] : NULL;
 #define OPT(s) (!strcmp(a, s) && n && ++i)
-        if (OPT("--rom-h")) roh = n;
+        if (OPT("--cpu") || OPT("--mhz")) { /* handled above */ }
+        else if (OPT("--rom-h")) roh = n;
         else if (OPT("--rom-l")) rol = n;
         else if (OPT("--ram-exp")) expmb = atoi(n);
         else if (OPT("--dip")) dip = (u8)strtoul(n, NULL, 16);
@@ -223,7 +244,7 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_signal);
 
     m68k_init();
-    m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+    m68k_set_cpu_type(g_cpu_type);
     bus_reset();
     crtc_reset();
     via_reset();

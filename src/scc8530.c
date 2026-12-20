@@ -26,7 +26,9 @@ typedef struct {
 static chan_t ch[2];
 static u8 wr2, wr9;
 static u64 next_poll;
-u32 g_scc_char_cycles = 1950; /* about 38400 baud, 10 bits per character */
+u32 g_scc_char_cycles; /* 0 = default: 38400 baud, 10 bits per character */
+
+static u32 char_cycles(void) { return g_scc_char_cycles ? g_scc_char_cycles : g_cpu_hz / 3840; }
 
 static void chan_reset(chan_t *c)
 {
@@ -81,7 +83,7 @@ void scc_advance(u64 now)
             int b = serial_read(c->sb);
             if (b >= 0) {
                 c->fifo[c->fifo_n++] = (u8)b;
-                c->rx_next = now + g_scc_char_cycles;
+                c->rx_next = now + char_cycles();
             }
         }
     }
@@ -136,7 +138,7 @@ static void tx_byte(chan_t *c, u8 v)
     if (c->sb) serial_write(c->sb, v);
     c->tx_empty = false;
     c->tx_ip = false;
-    c->tx_done = emu_now() + g_scc_char_cycles;
+    c->tx_done = emu_now() + char_cycles();
 }
 
 void scc_write(int ci, int data, u8 v)

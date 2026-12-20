@@ -15,6 +15,14 @@ want=$(cat tests/help.sha256)
 [ "$got" = "$want" ] || { echo "FAIL video: screen hash $got, expected $want"; exit 1; }
 echo "ok   video console (boot, keyboard, help)"
 
+# 1b. 15 MHz 68010: the OS must detect both the processor and the speed.
+timeout 120 $EMU --headless --cpu 68010 --seconds 14 --keys-at 8 --keys 'help\n' --dump-fb "$T/help10.ppm" 2>/dev/null
+got=$(sha256sum "$T/help10.ppm" | cut -d' ' -f1)
+if [ "$1" = "--update" ]; then echo "$got" > tests/help10.sha256; fi
+want=$(cat tests/help10.sha256)
+[ "$got" = "$want" ] || { echo "FAIL 68010: screen hash $got, expected $want"; exit 1; }
+echo "ok   15 MHz 68010 boot (CPU and speed detected)"
+
 # 2. Serial console: switch 2 open sends the console to SCC channel A.
 timeout 120 $EMU --headless --dip f0 --serial-a "file:$T/a.txt" --seconds 6 2>/dev/null
 grep -q "/rd>" "$T/a.txt" || { echo "FAIL serial: no prompt on channel A"; exit 1; }

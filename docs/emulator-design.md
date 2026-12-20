@@ -13,12 +13,12 @@ Decisions so far:
 
 - Language: C. CPU core: Musashi (vendored in `vendor/musashi`, MIT licence).
   Display, keyboard and timing: SDL2 (2.30.0 installed).
-- Target: 68000 at 7.5 MHz, 512 KB on-board RAM, optionally 1 to 4 MB
-  expansion RAM, 128 KB ROM.
-- Out of scope: the expansion board's MMU (never used), the 68010 / 15 MHz
-  variant, the 34010 card, the 960x512 MGR video mode, cassette, and the Z80
-  disk controller card (SSDCC) is out of scope for phases 0 to 2 but may be
-  required for the SCSI goal; see open item 1.
+- Target: 68000 at 7.5 MHz (or 68010 at 15 MHz, `--cpu 68010`), 512 KB
+  on-board RAM, optionally 1 to 4 MB expansion RAM, 128 KB ROM.
+- Out of scope: the expansion board's MMU (never used), the 34010 card, the
+  960x512 MGR video mode, and cassette reading. The Z80 disk controller card
+  (SSDCC) is out of scope for phases 0 to 2 but may be required for the SCSI
+  goal; see open item 1.
 
 Sources used: `docs/Applix-1616-Hardware-and-Construction-Manual` (chapters 3
 and 4), `docs/Applix-SCSI_and_memory_board.htm`, `ksrc/include/hwdefs.h`,
@@ -160,19 +160,32 @@ Findings that differ from, or are missing in, the hardware manual:
 - 320 mode: the even pixel is the high nibble. 640 mode: leftmost pixel in the
   top two bits. Scan lines of a character row are interleaved in 8 KB banks.
 
+- 68010 at 15 MHz (`--cpu 68010`): the OS detects the processor (it executes
+  `MOVE CCR,D0` and catches the illegal instruction on a 68000) and the speed
+  (it times a beep). The E clock is the CPU clock divided by 10, so it is
+  1.5 MHz at 15 MHz; the OS doubles its timer 1 preload when it sees 15 MHz.
+- The beep (and cassette writing) runs on a level 4 interrupt: VIA timer 1
+  drives PB7, whose rising edge sets a flip-flop that PA2 low enables and
+  PA2 high clears. Without it the OS waits out a timeout and misjudges the
+  CPU speed.
+
 Known limitations:
 
-- Musashi builds a 68010-style stack frame for bus errors. The OS probe code
-  restores the stack itself, so this has no effect so far, but a bus error
-  handler that reads the frame would see wrong data.
-- No wait-state or video contention timing. CPU speed is the nominal 7.5 MHz.
+- On a 68000, Musashi builds a 68010-style stack frame for bus errors. The OS
+  probe code restores the stack itself, so this has no effect so far, but a
+  bus error handler that reads the frame would see wrong data. The 68010 mode
+  uses the correct frame.
+- No wait-state or video contention timing. The manual gives one wait state
+  for most memory and four with video enabled at 15 MHz, so the emulated
+  68010 runs somewhat faster than the real machine. Speed detection is
+  unaffected.
 - SCC: no modem status interrupts, break, or DPLL; one fixed character time
   (`--baud`).
 - VIA: no pulse counting on PB6, no PB7 timer output, CB1/CB2 not modelled
   (the shift register is loaded directly).
 - CRTC status register and light pen are not modelled.
-- Cassette, DAC audio and the Centronics port are latches only. Nothing reads
-  their output.
+- Cassette read, DAC audio and the Centronics port are latches only. Nothing
+  reads their output.
 
 Next: phase 3, once the route for the first boot device is chosen (open item 1).
 

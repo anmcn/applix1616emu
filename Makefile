@@ -6,7 +6,7 @@ SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
 SDL_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
 
 # Musashi is configured from the command line so the vendored sources stay untouched.
-MUSFLAGS := -DM68K_EMULATE_010=0 -DM68K_EMULATE_EC020=0 -DM68K_EMULATE_020=0 \
+MUSFLAGS := -DM68K_EMULATE_010=1 -DM68K_EMULATE_EC020=0 -DM68K_EMULATE_020=0 \
 	-DM68K_EMULATE_030=0 -DM68K_EMULATE_040=0 -DM68K_EMULATE_PMMU=0 \
 	-DM68K_EMULATE_FC=0 -DM68K_EMULATE_PREFETCH=0 \
 	-DM68K_EMULATE_ADDRESS_ERROR=1 -DM68K_EMULATE_INT_ACK=2 \
@@ -27,7 +27,7 @@ all: $(BUILD)/emu1616
 $(BUILD)/emu1616: $(OBJS) $(MUSOBJS)
 	$(CC) -o $@ $^ $(SDL_LIBS) -lm
 
-$(BUILD)/%.o: src/%.c src/emu.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/emu.h Makefile | $(BUILD)
 	$(CC) $(CFLAGS) $(MUSFLAGS) -c -o $@ $<
 
 $(BUILD)/m68kmake: $(MUS)/m68kmake.c | $(BUILD)
@@ -36,13 +36,13 @@ $(BUILD)/m68kmake: $(MUS)/m68kmake.c | $(BUILD)
 $(BUILD)/m68kops.h $(BUILD)/m68kops.c: $(BUILD)/m68kmake $(MUS)/m68k_in.c
 	$(BUILD)/m68kmake $(BUILD) $(MUS)/m68k_in.c
 
-$(BUILD)/m68kops.o: $(BUILD)/m68kops.c
+$(BUILD)/m68kops.o: $(BUILD)/m68kops.c Makefile
 	$(CC) $(MUSCFLAGS) -I$(BUILD) -c -o $@ $<
 
-$(BUILD)/m68kcpu.o: $(MUS)/m68kcpu.c $(BUILD)/m68kops.h
+$(BUILD)/m68kcpu.o: $(MUS)/m68kcpu.c $(BUILD)/m68kops.h Makefile
 	$(CC) $(MUSCFLAGS) -I$(BUILD) -c -o $@ $<
 
-$(BUILD)/m68kdasm.o: $(MUS)/m68kdasm.c
+$(BUILD)/m68kdasm.o: $(MUS)/m68kdasm.c Makefile
 	$(CC) $(MUSCFLAGS) -c -o $@ $<
 
 $(BUILD)/softfloat.o: $(MUS)/softfloat/softfloat.c

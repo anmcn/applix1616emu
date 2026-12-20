@@ -11,9 +11,11 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 
-#define CPU_HZ 7500000u
+extern u32 g_cpu_hz;     /* 7.5 MHz (68000) or 15 MHz (68010) */
+extern u32 g_line_cycles; /* CPU cycles per 15625 Hz scan line */
+#define CPU_HZ g_cpu_hz
 #define E_DIVIDER 10u        /* E clock = CPU clock / 10 */
-#define LINE_CYCLES 480u     /* 7.5 MHz / 15625 Hz */
+#define LINE_CYCLES g_line_cycles
 
 /* ---- time (emu.c / main.c) ---- */
 u64 emu_now(void);           /* CPU cycles since power on */
@@ -40,6 +42,7 @@ u8 via_read(int reg);
 void via_write(int reg, u8 v);
 void via_advance(u64 now);   /* catch timers up to 'now' */
 bool via_irq(void);
+bool via_casirq(void);       /* cassette write interrupt, level 4 */
 void via_set_ca2(bool level); /* vertical sync (the OS clears IFR bit 0 in its vsync handler) */
 void via_key_push(u8 scancode);
 int via_key_queued(void);
