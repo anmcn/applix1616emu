@@ -1,0 +1,255 @@
+# SSDCC hard disks: units, partition table and size limits
+
+How the SSDCC (1617 disk co-processor card) presents a SCSI hard disk to
+1616/OS, from the Applix sources on the disk images, and what that means for
+the emulator. Disk IDs are those of the disk library (`tools/disklib.py`);
+`disklib.py get ID PATH -` prints a source file.
+
+Sources read:
+
+- `hdconfig.c` and `hdconfig.h`, "Hard Disk configuration program",
+  9 June 1990, Mark Harvey (a077 and b032 `/src`). Older copies: b011 and
+  b031 (1989), sw07 and b144 `/harddisk` (January 1989).
+- `config.c`, `config.h` and `mac.h`, "Hard Disk Configuration Program V2.0",
+  20 June 1990 (a077 `/src`).
+- `hddvr.c`, an MRD that adds `/h2` and `/h3` (a077 `/src`); `hread.c`
+  (sw07 `/HD_LIB`).
+- `blockdev.c` V3.0, January 1990 (b007 `/tools`). The A01 boot disk carries
+  a slightly later build (`/BIN/blockdev.xrel`, March 1990); its behaviour
+  below was checked in the emulator.
+- `ssdd.h` versions from 1988 to July 1990 (b144, a077, sw28), and the ROM
+  driver `ksrc/ssrom/oldssdddvr.c` with `ksrc/include/reloc.h`.
+- The memory board driver `ksrc/ssrom/scsidvr.c`, its manual `scsi.doc`
+  (a086 `/scsi`) and `scsiutil.c` (b006 `/scsi`).
+- SCSI supplement (`docs/Applix-1617-SCSI-Hard-Disk-Supplement.pdf`),
+  chapters 2 and 3.
+
+The Z80 ROM (`docs/programmables/SSDCC V2.2`) has not been disassembled, so
+everything about the card's side is inferred from the 68000 programs that
+talk to it.
+
+## Units
+
+The 68000 names a partition by a unit number in block read and write
+commands (`DCC_BLKREAD` 1, `DCC_BLKWRITE` 2: unit byte, block word, 1 KB of
+data).
+
+| Unit | Device | Installed by |
+|---|---|---|
+| 0, 1 | `/f0`, `/f1` floppies | ROM |
+| 2, 3 | `/h0`, `/h1`: partitions 0 and 1 | ROM, if the card reports V2.0 or later |
+| 4, 5 | `/h2`, `/h3`: partitions 2 and 3 | `hddvr.c` MRD |
+| 16 | the partition table itself | used by `hdconfig` and `config` |
+
+Unit `2 + n` is partition table entry `n`; the table allows 14 entries
+(`hdconfig -p nn`). The ROM installs `/h0` and `/h1` without reading their
+root blocks (`oldssdddvr.c`, unlike `ssdddvr.c`), so an absent disk shows up
+only when it is used, and at start-up as a 10 s pause while `mon.c` retries
+`/h0/mrdrivers`.
+
+## Partition table (hdconfig format)
+
+`hdconfig` reads and writes the table as one 1 KB block with
+`hread(1, buf, 16)` and `hwrite(1, buf, 16)`: unit 16, block number 1. The
+comment says "in Vers > 2.2 block No. is the scsi device ID", and the value
+passed is `1`, which is the ID 0 bit mask (`changeid(0) = 1 << 0`). What
+block 1 of unit 16 means to a V2.2 ROM, and where on the drive the table is
+stored, is not stated. Partitions on SCSI ID 0, LUN 0 start at 512-byte
+sector 2 (`BLOCK_OFFSET`), so the table most likely occupies sectors 0 and 1
+of that drive (the first 1 KB). The memory board driver reads its table from
+exactly there, and the two share disks (next section), which supports this;
+the Z80 side is still unconfirmed (open item 1).
+
+Layout of the 1 KB table, all sector numbers in 512-byte sectors:
+
+| Offset | Size | Content |
+|---|---|---|
+| `0 + 4n` | 3 | start sector of partition `n`, low byte first ("reverse order for the Z80"); the top three bits of the third byte hold the LUN |
+| `3 + 4n` | 1 | SCSI target as a bit mask, `1 << id` |
+| `256 + 12n` | 4 | partition size in sectors, big-endian |
+| `260 + 12n` | 4 | SCSI ID, big-endian |
+| `264 + 12n` | 4 | LUN, big-endian |
+| 1023 | 1 | checksum: the low byte of the sum of bytes 0 to 1022 |
+
+The first group is what the Z80 uses: bytes 2, 1 and 0 of an entry are
+bytes 1 to 3 of a SCSI 6-byte READ or WRITE command (LUN and the 21-bit
+sector address), and byte 3 selects the target. The second group lets
+`hdconfig` show and edit the table.
+
+`hdconfig` builds the start sectors by laying the partitions of each
+target and LUN end to end: ID 0 LUN 0 starts at sector 2, other targets and
+LUNs at sector 0. Sizes are typed in 1 KB blocks and stored doubled. The
+largest size accepted is 65536 blocks (`SMAXSIZE`), but the OS limits below
+are lower. After writing it sends `DCC_NEWDISK` so the card re-reads the
+table. A table with a bad checksum is reported as "Partition info not
+valid".
+
+A 1 KB block of partition `n` at block `b` is therefore sectors
+`start(n) + 2b` and `start(n) + 2b + 1` on the partition's target and LUN.
+
+## Partition table (config V2.0 format)
+
+`config.c` (June 1990) writes a different 1 KB block through the same unit
+16 call. It starts like an Apple driver descriptor block (`sbSig` `$4552`,
+block size, block count), has 16 entries of 16 bytes at offset 128
+(offset in blocks, size in blocks, file system type `$16164F53`, SCSI ID,
+LUN, block size code, spare), the magic number `$4D61726B` ("Mark") and a
+version, and an Apple partition map in its second 512 bytes. Partitions start
+at block 1. The program falls back to showing the old format when the magic
+number is missing. This probably needs a later Z80 ROM than V2.2; which
+format the V2.2 ROM reads is open item 2.
+
+## Other SCSI commands used by hdconfig
+
+| Command | Bytes sent after it | Reply |
+|---|---|---|
+| `DCC_SET_ID` 40 | target bit mask | none |
+| `DCC_SCSICMND` 38 | 10-byte command block, source address word, destination address word (Z80 buffer, `$7900`) | error byte, SCSI status byte, message byte |
+| `DCC_READMEM` 7 | address word, length word | that many bytes of Z80 memory |
+| `DCC_SFMT` 36 | magic word `$A45B`, interleave, defect list type (with the LUN bits), LUN | one status byte when the format ends |
+| `DCC_SENSE` 37 | (defined; `hdconfig` sends REQUEST SENSE through `DCC_SCSICMND` instead) | |
+
+`hdconfig` uses `DCC_SCSICMND` for TEST UNIT READY (`$00`), READ CAPACITY
+(`$25`: capacity and block length, read back from `$7900` with
+`DCC_READMEM`) and REQUEST SENSE (`$03`, 40 bytes). It probes IDs 0 to 3 and
+LUNs 0 to 3 for the size display. The 1989 headers also define
+`DCC_SCSREAD` 27 and `DCC_SCSWRITE` 28 (raw SCSI block access), dropped from
+the 1990 headers.
+
+## Size limits
+
+Three limits apply, all below what the hardware could address:
+
+1. **Block numbers are 16 bits.** The card protocol sends a block word, and
+   the root block's `nblocks` field is an unsigned short. A partition can
+   hold at most 65,535 blocks, and `blockdev` rounds the count down to a
+   multiple of 8, so 65,528 in practice.
+2. **The ROM's bitmap buffers are fixed.** `oldssdddvr.c` gives `/h0` the
+   bitmap buffer at `bitmaps + 3 KB` and `/h1` the one at `bitmaps + 8 KB`;
+   `reloc.h` sets `HD0SIZE` 5 and `HD1SIZE` 2 (KB of bitmap). One KB of
+   bitmap covers 8192 blocks, so `/h0` can be at most 40,960 blocks (40 MB)
+   and `/h1` at most 16,384 blocks (16 MB). The supplement says 40 MB and
+   8 MB. Nothing checks this: a larger partition's bitmap overwrites the next
+   buffer (`/h0` into `/h1`'s, `/h1` into the character driver table). OS
+   defect D5.
+3. **`blockdev` does not check the count.** It reads the number of blocks
+   into an `int` and stores it in the 16-bit field: 65,536 becomes 0 and
+   102,400 becomes 36,864. OS defect D4.
+
+Checked in the emulator with `blockdev /h0` (A01) on blank images, then a
+fresh boot, `dir /h0` and a copy:
+
+| Image | Blocks entered | Root block `nblocks` | Result |
+|---|---|---|---|
+| 10 MB | 10,240 | 10,240 | works |
+| 40 MB | 40,960 | 40,960 | works |
+| 48 MB | 49,152 | 49,152 | appears to work; the bitmap overruns into `/h1`'s buffer |
+| 64 MB | 65,536 | 0 | "Directory error on /h0: Invalid block" |
+| 100 MB | 102,400 | 36,864 | works, as a 36 MB disk |
+
+So a `/h0` image should be at most 40 MB and given at most 40,960 blocks, and
+a `/h1` image at most 16,384 blocks. The emulator warns when a hard disk image
+is larger than that. The OS reads a fixed disk's bitmap only at start-up, so
+start the emulator again (or `reset cold`) after `blockdev`.
+
+## Memory board driver (`/s0` to `/s3`)
+
+The memory/SCSI board's NCR5380 is driven by an MRD, not the ROM:
+`ksrc/ssrom/scsidvr.c` (driver version `$11`) with `scsi.c`, documented in
+`scsi.doc` (a075, a086 `/scsi`). Its partitioning program is `scsiutil -p`
+(source `scsiutil.c`, July 1990, b006 `/scsi`). The disk is the same disk:
+`scsi.doc` section 1.4 says that with the board and the SSDCC on one SCSI
+cable the first partition is reachable as both `/s0` and `/h0`, and tells the
+user to `assign /h0 /s0` (and so on) so that only one driver writes to it.
+
+How the driver finds its partitions (`init_scsi()`):
+
+1. It reads 1 KB at block 0 of the drive, sectors 0 and 1, with partition
+   offset 0. The target is fixed when the driver is built: ID 0 for
+   `scsidvr.mrd`, ID 1 for `xscsidvr.mrd` (devices `/x0` to `/x3`). The LUN
+   is always 0.
+2. It takes the first four 32-bit words, low byte first, keeps the low 24
+   bits and halves them: the start of each partition in 1 KB blocks. This is
+   the same first group of entries that `hdconfig` writes. Byte 3 (the
+   target mask) is ignored, and so are the sizes at offset 256 and the
+   checksum.
+3. Partition `i` exists while the next start is greater than its own; the
+   fourth is always tried. A partition's size is not taken from the table
+   but from its own root block (`nblocks`).
+4. For each partition whose root block reads and has `nblocks` > 0 it
+   allocates a bitmap buffer of that size (at most 20,000 bytes, about
+   160,000 blocks) and installs `/s0` to `/s3` as multi-block drivers.
+5. Block `b` of partition `i` is 512-byte sectors `2 (start + b)` and the
+   next, on the fixed target and LUN 0.
+
+`scsiutil -p` reads and writes only sector 0. It writes 16 entries: the start
+sector of each partition, counted from sector 2, with `LUN + 1` in byte 3,
+and every entry after the last holds the end of the last partition. That end
+marker is what lets the driver see the last partition. It does not write the
+sizes at offset 256 or the checksum in byte 1023.
+
+Differences from the SSDCC (`/h0`, `/h1`):
+
+| | SSDCC with ROM driver | Memory board MRD |
+|---|---|---|
+| Devices | `/h0`, `/h1` (`/h2`, `/h3` with `hddvr.mrd`) | `/s0` to `/s3` (`/x0` to `/x3` for ID 1) |
+| Table read by | the Z80 (details not confirmed, open item 1) | the 68000, sector 0 and 1 of the drive |
+| Target and LUN | per partition, from the table | fixed: one target per driver build, LUN 0 |
+| Partition sizes | the table | each partition's root block |
+| Bitmap buffers | fixed, 40,960 and 16,384 blocks (D5) | sized from the root block |
+| Largest partition | 40 MB for `/h0` | 65,535 blocks (16-bit `nblocks`), about 64 MB |
+| Checksum | checked by `hdconfig` | not checked |
+
+Points where the two tools' tables disagree:
+
+- `hdconfig` writes only `No_part` entries, so nothing records where its
+  last partition ends; the entry after it is whatever the block held before.
+  The memory board driver then installs that last partition only if the
+  following entry happens to be larger, or if it is the fourth. A table
+  written by `hdconfig` alone may lose the last `/s` device.
+- `hdconfig` puts the LUN in the top three bits of byte 2, which the memory
+  board driver keeps as part of the 24-bit start. With LUN 0 (the only case
+  the driver supports) these bits are zero.
+- `scsiutil` changes sector 0 only, so the sizes at offset 256 and the
+  checksum go stale and `hdconfig` then reports "Checksum error in partition
+  table".
+- `scsiutil` assumes 512-byte sectors; `hdconfig` also handles drives with
+  1 KB sectors.
+
+## The emulator today
+
+The emulator's hard disk units are flat images, one file per partition,
+block `b` at offset `1024 b`. Unit 16, `DCC_SET_ID`, `DCC_SCSICMND`,
+`DCC_READMEM` and `DCC_SFMT` are ignored, so `hdconfig` and `config` cannot
+run, and an image read from a real SSDCC drive cannot be attached directly.
+Disks made with `blockdev` in the emulator work.
+
+## Proposed: whole-drive images
+
+To use a dump of a real drive, and to run `hdconfig`:
+
+1. `--scsi ID=FILE` attaches a whole drive (512-byte sectors). At reset the
+   emulator reads the partition table from the drive with ID 0 (first 1 KB)
+   and maps units 2 and up through it. Flat `--hd0` images stay as they are.
+   The same drive images would serve the memory board's NCR5380 (phase 3),
+   whose driver reads the table itself, so one image works through both
+   `/h` and `/s` as on the real machine.
+2. Unit 16 reads and writes the table; `DCC_NEWDISK` re-reads it.
+3. `DCC_SET_ID` and `DCC_SCSICMND` for TEST UNIT READY, READ CAPACITY and
+   REQUEST SENSE, with a small Z80 buffer at `$7900` for `DCC_READMEM`.
+   `DCC_SFMT` succeeds without changing the image.
+
+Before building it, open items 1 and 2 should be settled from the Z80 ROM.
+
+## Open items
+
+1. Confirm that the V2.2 Z80 ROM reads the table from the first 1 KB of the
+   drive, as the memory board driver does, and find what the block number
+   means for unit 16 in V2.2. Needs a disassembly of `SSDCC ROM V2.2.bin`,
+   or a dump of a real drive.
+2. Which table format the V2.2 ROM reads (hdconfig or config V2.0), and
+   which ROM version first read the V2.0 format.
+3. Whether units beyond 5 work with V2.2 (the table allows 14 entries; only
+   `/h0` to `/h3` have drivers in the sources found).
+4. The user's old drive: which controller it was on, and whether it can be
+   read. A dump would answer items 1 and 2.

@@ -170,6 +170,11 @@ with 4 MB it writes to expansion RAM and leaves the console garbled;
 without expansion RAM it takes a bus error, which matches an unexpanded
 machine (manual section 4, "RAMs": nothing answers at `$100000`).
 
+Hard disks behind the card (units, the partition table, size limits, and
+what the emulator would need for whole-drive images) are described in
+`docs/ssdcc-hard-disk.md`. In short: give `blockdev` at most 40,960 blocks
+for `/h0` and 16,384 for `/h1`, then restart (or `reset cold`).
+
 #### Disk library
 
 `tools/disklib.py` turns archives of zipped raw images into a library of

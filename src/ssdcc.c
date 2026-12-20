@@ -97,6 +97,17 @@ static void image_close(struct image *im)
 }
 
 /* Open an image file. Fails with a message in err; *im is untouched then. */
+/* The ROM's bitmap buffers for /h0 and /h1 cover 40 MB and 16 MB (OS defect D5,
+ * docs/ssdcc-hard-disk.md); a larger partition overwrites what follows. */
+static void hd_size_warning(int unit, const struct image *im)
+{
+    static const u32 limit[NUNITS] = {0, 0, 40960, 16384};
+    if (unit >= 2 && im->fd >= 0 && im->nblocks > limit[unit])
+        fprintf(stderr,
+                "warning: %s has %u blocks; the ROM's bitmap buffer for /h%d covers %u. Give blockdev at most %u\n",
+                im->path, im->nblocks, unit - 2, limit[unit], limit[unit]);
+}
+
 static bool image_open(struct image *im, const char *path, char *err, size_t errlen)
 {
     bool ro = false;
@@ -144,6 +155,7 @@ bool ssdcc_attach(int unit, const char *path)
     if (!image_open(&im, path, err, sizeof err)) { fprintf(stderr, "%s\n", err); return false; }
     image_close(&u->img);
     u->img = im;
+    hd_size_warning(unit, &im);
     image_describe(&im, d, sizeof d);
     fprintf(stderr, "ssdcc %s: %s\n", unitname[unit], d);
     return true;
@@ -162,6 +174,7 @@ bool ssdcc_change(int unit, const char *path, char *msg, size_t len)
     struct image im = {.fd = -1};
     if (path && !image_open(&im, path, msg, len)) return false;
     char d[300];
+    hd_size_warning(unit, &im);
     image_describe(&im, d, sizeof d);
     if (unit < 2) {
         image_close(&u->img);
