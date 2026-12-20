@@ -52,6 +52,66 @@ bool bus_load_rom(const char *high_path, const char *low_path)
     return ok;
 }
 
+/* 1616/OS V4.5a's enterproc (ROM offset $7C6) builds the scheduler's resume
+ * frame with move sr,-(sp) on top of its own return address: a 68000 frame.
+ * A 68010 rte pops 8 bytes from it, so the scheduler's stack rises 2 bytes on
+ * every context switch until the scheduler's locals are overwritten. See
+ * docs/68010-scheduler-frame.md.
+ *
+ * The replacement, placed in unused ROM space, moves the return address down
+ * 2 bytes and puts a zero format word above it, so the frame is a proper
+ * 68010 short frame (SR, PC, format 0) and rte leaves SP where the caller
+ * expects. The original entry becomes a jmp to it. The ROM checksum the OS
+ * prints at boot changes (the spare space is all $FFFF, so it cannot be
+ * balanced).
+ *
+ * Returns 0 if patched, -1 if the ROM does not contain the expected code. */
+#define EP_OFF 0x7C6u
+#define EP_NEW 0x1FE00u
+
+int bus_patch_enterproc(void)
+{
+    static const u8 orig[24] = {
+        0x40, 0xE7,             /* move.w sr,-(sp) */
+        0x20, 0x2F, 0x00, 0x06, /* move.l 6(sp),d0 */
+        0x48, 0xE7, 0x7F, 0xFE, /* movem.l d1-d7/a0-a6,-(sp) */
+        0x23, 0xCF, 0, 0, 0, 0, /* move.l sp,_syssp (address checked below) */
+        0x2E, 0x40,             /* movea.l d0,sp */
+        0x4C, 0xDF, 0x7F, 0xFF, /* movem.l (sp)+,d0-d7/a0-a6 */
+        0x4E, 0x73,             /* rte */
+    };
+    u8 *p = rom + EP_OFF;
+    for (int i = 0; i < 24; i++)
+        if (i < 12 || i > 15 ? p[i] != orig[i] : false) return -1;
+    for (u32 i = EP_NEW; i < ROM_SIZE; i++)
+        if (rom[i] != 0xFF) return -1; /* the space must be unused */
+
+    static u8 img[ROM_SIZE]; /* work on a copy; the ROM changes only if everything succeeds */
+    memcpy(img, rom, ROM_SIZE);
+    const u8 *syssp = p + 12; /* the 32-bit address of _syssp, copied from the original */
+    u8 code[] = {
+        0x55, 0x8F,             /* subq.l #2,sp          make room for the format word */
+        0x2E, 0xAF, 0x00, 0x02, /* move.l 2(sp),(sp)     return address down 2 bytes */
+        0x42, 0x6F, 0x00, 0x04, /* clr.w 4(sp)           format 0, vector offset 0 */
+        0x40, 0xE7,             /* move.w sr,-(sp) */
+        0x20, 0x2F, 0x00, 0x08, /* move.l 8(sp),d0       the argument: user SP */
+        0x48, 0xE7, 0x7F, 0xFE, /* movem.l d1-d7/a0-a6,-(sp) */
+        0x23, 0xCF, syssp[0], syssp[1], syssp[2], syssp[3], /* move.l sp,_syssp */
+        0x2E, 0x40,             /* movea.l d0,sp */
+        0x4C, 0xDF, 0x7F, 0xFF, /* movem.l (sp)+,d0-d7/a0-a6 */
+        0x4E, 0x73,             /* rte */
+    };
+    memcpy(img + EP_NEW, code, sizeof code);
+    u32 target = 0x500000u + EP_NEW;
+    u8 *q = img + EP_OFF;
+    const u8 jmp[6] = { 0x4E, 0xF9, (u8)(target >> 24), (u8)(target >> 16), (u8)(target >> 8), (u8)target };
+    memcpy(q, jmp, sizeof jmp);
+    for (int i = 6; i < 24; i += 2) { q[i] = 0x4E; q[i + 1] = 0x71; } /* nop: unreachable */
+
+    memcpy(rom, img, ROM_SIZE);
+    return 0;
+}
+
 void bus_reset(void)
 {
     overlay = true;

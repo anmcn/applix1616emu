@@ -150,6 +150,8 @@ static void usage(const char *a0)
             "usage: %s [options]\n"
             "  --rom-h FILE --rom-l FILE   ROM halves (default rom/1616_U25H.rom, rom/1616_U26L.rom)\n"
             "  --cpu 68000|68010           processor (68000 = 7.5 MHz, 68010 = 15 MHz)\n"
+            "  --no-enterproc-fix          run the ROM's scheduler code unpatched on a 68010\n"
+            "                              (see docs/68010-scheduler-frame.md)\n"
             "  --mhz N                     override the clock\n"
             "  --ram-exp N                 expansion RAM in MB (0-4, default 0)\n"
             "  --dip HEX                   input port switch bits (default b0: run mode, console on video)\n"
@@ -181,6 +183,7 @@ int main(int argc, char **argv)
     int expmb = 0;
     u64 limit = 0;
     bool realtime = false, headless = false, gui = false, mute = false;
+    int ep_fix = -1; /* -1 = default: on for the 68010 */
     const char *wavpath = NULL;
     unsigned long last_frame = 0;
     bool halted_exit = false;
@@ -221,6 +224,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--realtime")) realtime = true;
         else if (!strcmp(a, "--headless")) headless = true;
         else if (!strcmp(a, "--no-audio")) mute = true;
+        else if (!strcmp(a, "--enterproc-fix")) ep_fix = 1;
+        else if (!strcmp(a, "--no-enterproc-fix")) ep_fix = 0;
         else if (OPT("--wav")) wavpath = n;
         else if (OPT("--dump-fb")) dump = n;
         else if (OPT("--dump-fb-at") && nshots < 8) {
@@ -259,6 +264,11 @@ int main(int argc, char **argv)
     if (!bus_load_rom(roh, rol)) {
         fprintf(stderr, "cannot load ROMs %s %s\n", roh, rol);
         return 1;
+    }
+    if (ep_fix < 0) ep_fix = (g_cpu_type == M68K_CPU_TYPE_68010);
+    if (ep_fix) {
+        if (bus_patch_enterproc() == 0) fprintf(stderr, "enterproc: patched for 68010 frames\n");
+        else fprintf(stderr, "enterproc: ROM code not recognised, not patched\n");
     }
     serial_backend *ba = serial_open(sa), *bb = serial_open(sb);
     if (!ba || !bb) return 1;

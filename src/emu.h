@@ -27,6 +27,7 @@ void irq_update(void);
 void bus_init(int expansion_mb);
 bool bus_load_rom(const char *high_path, const char *low_path);
 void bus_reset(void);
+int bus_patch_enterproc(void); /* 68010 scheduler frame fix; see docs/68010-scheduler-frame.md */
 bool bus_halted(void);      /* double bus fault: the CPU has halted until reset */
 void bus_clear_halt(void);
 void bus_instruction_start(void); /* called before each instruction */

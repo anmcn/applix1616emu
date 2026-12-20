@@ -177,25 +177,13 @@ Findings that differ from, or are missing in, the hardware manual:
   PA2 high clears. Without it the OS waits out a timeout and misjudges the
   CPU speed.
 
-- 68010 context switches (found while chasing crashes, not resolved). The
-  scheduler calls `enterproc()`, which builds its resume frame with
-  `move sr,-(sp)`: a 6-byte 68000 frame (SR, return PC). Execution comes back
-  through `rte`. A 68010 `rte` also pops a format word after the PC, and here
-  the word after the PC is the top half of the call argument (0 for any RAM
-  address), so it is read as format 0 and 8 bytes are popped. The scheduler's
-  stack pointer therefore rises 2 bytes at every switch (measured: always
-  `$06f16c` on a 68000 over 48 switches, `$06f16e`, `$06f170`, ... on a
-  68010). After enough switches the scheduler's locals are overwritten, a
-  garbage process table index causes a bus error, and the OS error handler
-  then faults again. Reproduce with `--cpu 68010` and typing `help`, `ps`,
-  `date` in turn. Real 68010 machines ran this ROM (V4.5a, close to the last
-  release) for years without crashing, so the emulator differs from the real
-  chip somewhere. The cause is not found. Checked so far: the ROM call site
-  and `enterproc` have no 68010 handling; Musashi's RTE follows the
-  documented rule (format 0 pops 4 words); expansion RAM makes no
-  difference. An experiment that subtracted the 2 bytes after each return to
-  the scheduler made the same command sequence run cleanly, so the drift is
-  the whole failure.
+- 68010 context switches: the ROM's `enterproc` builds a 68000-style resume
+  frame for the scheduler, so on a 68010 the scheduler's stack rises 2 bytes
+  per switch until it fails. The emulator patches `enterproc` by default with
+  `--cpu 68010` (the boot checksum then reads `$5704D5CB`). Full write-up,
+  including the open question of how real 68010 machines survived:
+  `docs/68010-scheduler-frame.md`. OS defects found so far are listed in
+  `docs/os-defects.md`.
 - A bus error raised while taking a bus error is a double bus fault. The CPU
   halts (as on a real 68000) and the emulator stops, exit status 3. In window
   mode the display stays up and F11 resets.

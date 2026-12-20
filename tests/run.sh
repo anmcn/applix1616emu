@@ -31,12 +31,19 @@ for spec in 68000:1378 68010:2756; do
     echo "ok   audio beep on $cpu: $(cat "$T/beep.txt")"
 done
 
-# 1d. The 68010 context switch problem (see the design doc) ends in a double bus
-# fault. The emulator must stop the CPU cleanly (exit 0 or 3), never crash.
+# 1d. 68010 context switches (docs/68010-scheduler-frame.md). With the enterproc
+# fix (the default) the command sequence must run cleanly. Without it the ROM's
+# scheduler stack drifts until a double bus fault, which must halt cleanly
+# (exit 3), never crash the emulator.
+SEQ='help\nps\ndate\nps\nhelp\n'
 rc=0
-timeout 120 $EMU --headless --cpu 68010 --seconds 40 --keys-at 8 --keys 'help\nps\ndate\n' >/dev/null 2>&1 || rc=$?
-if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then echo "FAIL 68010 fault handling: exit status $rc"; exit 1; fi
-echo "ok   68010 double bus fault stops cleanly (exit $rc)"
+timeout 120 $EMU --headless --cpu 68010 --seconds 40 --keys-at 8 --keys "$SEQ" >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 0 ] || { echo "FAIL 68010 with enterproc fix: exit status $rc"; exit 1; }
+echo "ok   68010 context switches with the enterproc fix"
+rc=0
+timeout 120 $EMU --headless --cpu 68010 --no-enterproc-fix --seconds 40 --keys-at 8 --keys "$SEQ" >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 3 ] || { echo "FAIL 68010 unpatched: expected the double fault halt (3), got $rc"; exit 1; }
+echo "ok   68010 unpatched ROM still halts cleanly on the double bus fault"
 
 # 2. Serial console: switch 2 open sends the console to SCC channel A.
 timeout 120 $EMU --headless --dip f0 --serial-a "file:$T/a.txt" --seconds 6 2>/dev/null
