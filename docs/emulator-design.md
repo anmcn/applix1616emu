@@ -29,7 +29,7 @@ and 4), `docs/Applix-SCSI_and_memory_board.htm`, `ksrc/include/hwdefs.h`,
 | Range | Device |
 |---|---|
 | `000000`-`07FFFF` | On-board RAM (512 KB), includes the video page |
-| `000000`-`3FFFFF` | Expansion RAM; on-board RAM then moves up by the expansion size (400000 with 4 MB) |
+| `000000`-`3FFFFF` | Expansion RAM (`--ram-exp`, default 4 MB, 0 for none); on-board RAM then moves up by the expansion size (400000 with 4 MB) |
 | `500000`-`5FFFFF` | ROM (128 KB, repeated through the megabyte; to confirm) |
 | `600000`-`6FFFFF` | Latches and palette (write only, odd byte addresses) |
 | `700000`-`7FFFFF` | SCC, input port, VIA, CRTC (partially decoded) |
@@ -164,7 +164,9 @@ Checked with the A01 boot disk (`software/Collection_A/applix_a0001.zip`): the
 ROM boots from `/f0`, runs the disk's `autoexec.shell` and its sign-on
 program, and reaches the `/f0>` prompt on both CPUs. `copy` into `bin/` writes
 eight blocks, and the file reads back after a fresh boot. The sign-on program
-(`signonold`) reads the video page at `$178000` and so needs `--ram-exp 1`;
+(`signonold`) has the video page hard-coded at `$178000` (`pagef` in
+`signonold.s` on the disk), so it draws correctly only with `--ram-exp 1`;
+with 4 MB it writes to expansion RAM and leaves the console garbled;
 without expansion RAM it takes a bus error, which matches an unexpanded
 machine (manual section 4, "RAMs": nothing answers at `$100000`).
 

@@ -183,7 +183,7 @@ static void usage(const char *a0)
             "  --no-enterproc-fix          run the ROM's scheduler code unpatched on a 68010\n"
             "                              (see docs/68010-scheduler-frame.md)\n"
             "  --mhz N                     override the clock\n"
-            "  --ram-exp N                 expansion RAM in MB (0-4, default 0)\n"
+            "  --ram-exp N                 expansion RAM in MB (0-4, default 4; 0 = unexpanded 1616)\n"
             "  --fd0 IMG --fd1 IMG         floppy images for the SSDCC card (/f0, /f1; 1 KB blocks)\n"
             "  --hd0 IMG --hd1 IMG         SCSI disk images behind the SSDCC (/h0, /h1)\n"
             "                              images are written in place; make them read only to protect them\n"
@@ -215,7 +215,7 @@ int main(int argc, char **argv)
 {
     const char *roh = "rom/1616_U25H.rom", *rol = "rom/1616_U26L.rom";
     const char *sa = "null", *sb = "null", *dump = NULL;
-    int expmb = 0;
+    int expmb = 4; /* the memory board fully fitted */
     u64 limit = 0;
     bool realtime = false, headless = false, gui = false, mute = false;
     int ep_fix = -1; /* -1 = default: on for the 68010 */

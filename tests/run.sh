@@ -72,6 +72,8 @@ if [ -f "$ZIP" ] && command -v unzip >/dev/null; then
     unzip -q -o "$ZIP" -d "$T"
     IMG="$T/applix_a0001/applix_a0001.raw"
     chmod 444 "$IMG"
+    # --ram-exp 1: the disk's sign-on program (signonold.s) has the video page
+    # hard-coded at $178000, right only with 1 MB of expansion RAM.
     timeout 200 $EMU --headless --ram-exp 1 --fd0 "$IMG" --seconds 45 --keys-at 35 --keys 'dir\n' \
         --dump-fb "$T/fdir.ppm" 2>/dev/null
     got=$(sha256sum "$T/fdir.ppm" | cut -d' ' -f1)
