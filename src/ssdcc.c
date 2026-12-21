@@ -44,14 +44,18 @@ enum {
 
 /* Status codes are this emulator's own; the OS only shows the text that
  * DCC_ERRMES returns for them. The texts are the SSDCC V2.2 ROM's. */
-enum { E_OK, E_NOREADY, E_NOTFOUND, E_WPROT, E_UNIT, E_SCSI };
+/* The ROM puts the drive number into the /RDY and SCSI texts, so each unit has its own code.
+ * /h0 and /h1 are separate images here, reported as SCSI IDs 0 and 1. */
+enum { E_OK, E_NOREADY0, E_NOTFOUND, E_WPROT, E_UNIT, E_SCSI0, E_NOREADY1, E_SCSI1 };
 static const char *const errtext[] = {
     [E_OK] = "No error",
-    [E_NOREADY] = "No /RDY signal from /F",
+    [E_NOREADY0] = "No /RDY signal from /F0",
+    [E_NOREADY1] = "No /RDY signal from /F1",
     [E_NOTFOUND] = "Record not found",
     [E_WPROT] = "Write Protected",
     [E_UNIT] = "Unit No. requested is too big",
-    [E_SCSI] = "SCSI ID 0 is not responding",
+    [E_SCSI0] = "SCSI ID 0 is not responding",
+    [E_SCSI1] = "SCSI ID 1 is not responding",
 };
 
 struct image {
@@ -230,7 +234,10 @@ static void out_byte(u8 b) { if (outlen < (int)sizeof outq) outq[outlen++] = b; 
 static int check_unit(int n, u32 block)
 {
     if (n >= NUNITS) return E_UNIT;
-    if (units[n].img.fd < 0) return n < 2 ? E_NOREADY : E_SCSI;
+    if (units[n].img.fd < 0) {
+        static const int noimg[] = {E_NOREADY0, E_NOREADY1, E_SCSI0, E_SCSI1};
+        return noimg[n];
+    }
     if (block >= units[n].img.nblocks) return E_NOTFOUND;
     return E_OK;
 }

@@ -155,8 +155,9 @@ not modelled: the emulator answers the byte protocol that the OS driver
   port) are ignored, with a `--log-io` line.
 - Status codes are the emulator's own (the Z80's numbering is not known);
   the OS only displays the text that the error message command returns, and
-  the texts are taken from the V2.2 ROM: "No /RDY signal from /F" (no image in
-  a floppy unit), "SCSI ID 0 is not responding" (no image in a SCSI unit),
+  the texts are taken from the V2.2 ROM: "No /RDY signal from /F0" or "/F1" (no
+  image in a floppy unit), "SCSI ID 0 is not responding" (no image in `/h0`;
+  ID 1 for `/h1`, which the emulator treats as a second drive),
   "Record not found" (block past the end), "Write Protected" and "Unit No.
   requested is too big".
 
