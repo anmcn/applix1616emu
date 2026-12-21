@@ -311,8 +311,11 @@ Approach and size:
 - A full annotated disassembly of the 24 KB would be about 30 to 60
   credits, mostly on code the emulator would never need (formatting, raw
   sector access, the SCSI command pass-through).
-- No Z80 disassembler is installed; `z80dasm` from the distribution is the
-  simplest choice (installing it needs the user's go-ahead).
+- Done for units, the partition table, the error messages and the port
+  map, with `tools/z80list.py` (the `z80dis` package through `uv`, nothing
+  installed); the findings are in `docs/ssdcc-hard-disk.md`. Not yet
+  followed: the floppy block mapping (from `$0B18`, item 2) and the 5380
+  and WD1772 routines in detail.
 
 Alternative: phase 1 of the Z80 level (about 8 to 12 credits) can run the
 real ROM with port and memory tracing, which answers unit 16 and the block
@@ -325,15 +328,19 @@ level comes next, build phase 1 and disassemble only where the ROM stalls.
 
 ## Open items
 
-1. NCR5380 register mapping on the Z80 side: which address lines select its
-   eight registers within `20`–`3F`, and whether the upper ports give DMA
-   access. Needs the schematic or the diagnostic listing.
+1. NCR5380 register mapping on the Z80 side: the V2.2 ROM uses ports `20`–`27`
+   as registers 0 to 7 and never touches `28`–`3F`
+   (`docs/ssdcc-hard-disk.md`, "Z80 ROM V2.2: what the code does"). Whether
+   the upper ports give DMA access, which the ROM does not use, needs the
+   schematic.
 2. How the firmware maps a block number to track, side and sector: Greyham
    gives the track as block / (sectors per track x sides) but not the side
    order within a cylinder. The library's images are in block order, so
    this decides how the FDC model finds a sector. Needs a disassembly or a
    real disk read on a PC.
-3. The three V2.2 dumps differ (`rom/ssdcromv.22` and the
+3. Resolved: the three V2.2 dumps are one build (`docs/ssdcc-hard-disk.md`,
+   "Z80 ROM V2.2: what the code does"). Previously: they differ
+   (`rom/ssdcromv.22` and the
    `docs/programmables` copy in 5,231 bytes) although all carry the same
    assembly date. One may be V2.3 (the NMI build) or a bad read. Running
    each at the Z80 level, or comparing them by disassembly, would tell.

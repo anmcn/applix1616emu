@@ -28,8 +28,9 @@ Sources read:
 - SCSI supplement (`docs/Applix-1617-SCSI-Hard-Disk-Supplement.pdf`),
   chapters 2 and 3.
 
-The Z80 ROM (`docs/programmables/SSDCC V2.2`) has not been disassembled, so
-everything about the card's side is inferred from the 68000 programs that
+The Z80 ROM's handling of units and the partition table has been checked by
+a targeted disassembly ("Z80 ROM V2.2: what the code does"); the rest of
+the card's side is inferred from the 68000 programs that
 talk to it and from the ROM release notes.
 
 ## Units
@@ -64,7 +65,8 @@ release notes' "stored on SCSI drive 0, LUN 0". Partitions on SCSI ID 0, LUN 0
 start at 512-byte sector 2 (`BLOCK_OFFSET`), so the table most likely occupies
 sectors 0 and 1 of that drive (the first 1 KB). The memory board driver reads
 its table from exactly there, and the two share disks (next section), which
-supports this; the Z80 side is still unconfirmed (open item 1).
+supports this. The V2.2 ROM confirms it: it reads sectors 0 and 1 of ID 0
+("Z80 ROM V2.2: what the code does").
 
 Layout of the 1 KB table, all sector numbers in 512-byte sectors:
 
@@ -102,8 +104,8 @@ block size, block count), has 16 entries of 16 bytes at offset 128
 LUN, block size code, spare), the magic number `$4D61726B` ("Mark") and a
 version, and an Apple partition map in its second 512 bytes. Partitions start
 at block 1. The program falls back to showing the old format when the magic
-number is missing. This probably needs a later Z80 ROM than V2.2; which
-format the V2.2 ROM reads is open item 2.
+number is missing. It needs a later Z80 ROM than V2.2, which reads only the
+hdconfig layout's first group ("Z80 ROM V2.2: what the code does").
 
 ## Other SCSI commands used by hdconfig
 
@@ -203,7 +205,7 @@ Differences from the SSDCC (`/h0`, `/h1`):
 | | SSDCC with ROM driver | Memory board MRD |
 |---|---|---|
 | Devices | `/h0`, `/h1` (`/h2`, `/h3` with `hddvr.mrd`) | `/s0` to `/s3` (`/x0` to `/x3` for ID 1) |
-| Table read by | the Z80 (details not confirmed, open item 1) | the 68000, sector 0 and 1 of the drive |
+| Table read by | the Z80, sectors 0 and 1 of ID 0 | the 68000, sector 0 and 1 of the drive |
 | Target and LUN | per partition, from the table | fixed: one target per driver build, LUN 0 |
 | Partition sizes | the table | each partition's root block |
 | Bitmap buffers | fixed, 40,960 and 16,384 blocks (D5) | sized from the root block |
@@ -307,8 +309,12 @@ reset and on `DCC_NEWDISK`, and maps unit `2 + n` to entry `n`:
 - a missing entry or target leaves the unit empty ("SCSI ID n is not
   responding").
 
-This rests on open item 1 (that the V2.2 ROM reads the table from sectors 0
-and 1 of ID 0). `disklib.py mkscsi` turns flat images into such a drive, one
+This matches the V2.2 ROM, which reads the table from sectors 0 and 1 of
+ID 0 ("Z80 ROM V2.2: what the code does"). Differences: the ROM reads a
+re-loaded table from partition 0's target rather than always ID 0, maps
+units 2 to 15 where the emulator has only `/h0` and `/h1`, and does not
+check a partition's size, where the emulator ends each unit at its
+partition. `disklib.py mkscsi` turns flat images into such a drive, one
 partition each. A whole-drive image given to `--hd0` gets a warning.
 
 Unit 16, `DCC_SET_ID`, `DCC_SCSICMND`, `DCC_READMEM` and `DCC_SFMT` are still
@@ -318,16 +324,84 @@ also written a boot program if the disk is to boot. Sector access (`$10`,
 `$11`) is ignored too, so `dos.exec` cannot read MS-DOS floppies, and error
 code 9 returns "Invalid error number" instead of a date.
 
+## Z80 ROM V2.2: what the code does
+
+A targeted disassembly of `docs/programmables/SSDCC V2.2/SSDCC ROM V2.2.bin`
+(listing tool: `tools/z80list.py`; addresses are Z80 addresses). Only the
+command dispatch, the block read path, the partition table and the error
+messages were followed.
+
+- **Size and dumps.** The program is 8 KB (`$0000`-`$1FFF`); `$2000`-`$5FFF`
+  is erased. `rom/1616ssdv.022` is identical below `$6000` and also holds a
+  capture of the card's RAM (`$6000`-`$7FFF`). `rom/ssdcromv.22` differs only
+  in the erased `$4000`-`$5FFF`, where every difference is `$FF` read as
+  `$7F`: a reading fault, not another build. All three are the same ROM.
+- **Command loop** (`$0133`): waits for bit 1 of port `$00`, reads the byte
+  from port `$18`, and dispatches on it (`DCC_BLKREAD` 1 at `$0349`,
+  `DCC_BLKWRITE` 2 at `$047C`, `DCC_ERRMES` 3 at `$1747`, `DCC_NEWDISK` `$40`
+  at `$0254`).
+- **Units** (`$04A4`): units 0 and 1 go to the floppy code (`$0B18`); unit 16
+  takes the low byte of the block number as a SCSI target mask and reads or
+  writes block 0 of that target, so `hdconfig`'s block 1 means sectors 0 and
+  1 of ID 0 (the January 1989 copy's block 0 selects no target at all); units
+  above 16 give error `$10`; units 2 to 15 use partition entry `unit - 2`.
+- **Partition mapping** (`$0435`): the block number is doubled into 512-byte
+  sectors and the entry's first three bytes (low byte first, the LUN in the
+  top bits of the third) are added to it; the entry's fourth byte becomes the
+  target mask. Nothing checks a size or the table's checksum, so a block past
+  the end of a partition reaches the next one.
+- **Loading the table** (`$03AF`, read at `$067A`): when the flag at `$60CC`
+  is set, the ROM sends READ(6) for sectors 0 and 1 (length 2) to the target
+  whose mask is at `$603C`, and copies the first 56 bytes of the result (14
+  entries) to `$6039`. It tries three times, then reports error `$12` ("Can
+  not read partition table on Scsi device") and tries again at the next
+  access. `$603C` is byte 3 of entry 0: at reset it holds the ROM's default
+  (mask 1, ID 0); after a load it holds the loaded table's own entry 0, so a
+  later re-read goes to the target of partition 0.
+- **When it is read**: the card's reset code (`$0206`) copies a default table
+  from `$05C7` (four 8 MB partitions on ID 0 at sectors 2, 16386, 32770 and
+  49154, never used for transfers) and sets the flag; `DCC_NEWDISK` sets it
+  again. So the table is read at the first hard disk access after a reset or
+  a `DCC_NEWDISK`.
+- **Only the first group of the table is used.** The sizes, IDs and LUNs at
+  offset 256 and the checksum are `hdconfig`'s own; the `config` V2.0 layout
+  (entries at offset 128) would not work with this ROM.
+
+Error codes, from the message routine (`$1747`); the OS shows only the text:
+
+| Code | Message | Code | Message |
+|---|---|---|---|
+| `$01` | FDC Still busy | `$12` | Can not read partition table on Scsi device |
+| `$02` | Timed out reading - drive is busy | `$13` | unexpected loss of /busy on scsi bus |
+| `$03` | Record not found | `$16` | No /RDY signal from /F, then the unit |
+| `$04` | LOST DATA | `$17` | Read error or Write error, SCSI ID, LUN, block |
+| `$05` | Need to force an intrupt to FDC | `$18` | Function not operative at the moment |
+| `$06` | Write Protected | `$19` | Bad magic No. for format |
+| `$07` | Format error | `$20`-`$23` | 128 to 1024 byte sector disk. No read performed |
+| `$08` | CRC error in data | `$24`-`$27` | Error in bus phase - Command, Data, Status, Message expected |
+| `$09` | the sign-on ("Written By Mark Harvey") | `$28` | Set up FDC OK ready fro read / write |
+| `$0A` | SCSI bus is in a free state | `$0B`, `$0C` | Read error, Write error, with the SCSI status |
+| `$0D` | Error in sending SCSI sommand block | `$0E` | Error in bus phase |
+| `$0F` | SCSI ID n is not responding | `$10` | Unit No. requested is too big |
+| `$11` | SCSI bus timeout | other | Invalid error number |
+
+Port use, from the IN and OUT instructions: `$20`-`$27` are the card's
+NCR5380 registers 0 to 7 (the ROM polls `$24`, current bus status, and `$25`,
+bus and status, and writes `$21`-`$23`, the initiator command, mode and target
+command registers); `$28`-`$3F` are not used. `$40`-`$43` behave like the
+WD1772 (status or command, track, sector, data) and `$60`-`$63` like the
+Z8530 (`$30`, error reset, written to `$60` and `$62`); `$00`, `$08`, `$10`,
+`$18` and `$1C` are the 68000 interface and the card's latches. These last
+three groups were not traced in detail.
+
 ## Open items
 
-1. Confirm that the V2.2 Z80 ROM reads the table from the first 1 KB of the
-   drive, as the memory board driver does, and find what the block number means
-   for unit 16 in V2.2. The release notes confirm that the table is on ID 0, LUN
-   0, and that unit 16 is the table, but not the sectors. Needs a disassembly of
-   `SSDCC ROM V2.2.bin`, or a dump of a real drive.
-2. Which table format the V2.2 ROM reads (hdconfig or config V2.0), and
-   which ROM version first read the V2.0 format.
-3. Whether units beyond 5 work with V2.2 (the table allows 14 entries; only
-   `/h0` to `/h3` have drivers in the sources found).
+1. Resolved: the V2.2 ROM reads the table from sectors 0 and 1 of the drive
+   (READ(6), length 2), at first from ID 0, and unit 16's block number is the
+   target mask ("Z80 ROM V2.2: what the code does").
+2. Resolved for V2.2: it reads only the first 56 bytes (`hdconfig`'s first
+   group); the `config` V2.0 format needs a later ROM, which one is not known.
+3. Resolved: units 2 to 15 map to entries 0 to 13; only `/h0` to `/h3` have
+   drivers in the sources found.
 4. The user's old drive was on the memory board (`/s0`, `/s1`), booted
-   through the SSDCC's `/h0`. A dump would answer items 1 and 2.
+   through the SSDCC's `/h0`. A dump would confirm the table it carries.
