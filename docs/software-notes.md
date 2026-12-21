@@ -1,0 +1,149 @@
+# Running software in the emulator
+
+Notes on getting particular 1616 packages to run in the emulator: what they
+need from the machine, the emulator options to use, and their own commands
+and settings. How the emulator models the hardware is in
+`docs/emulator-design.md`; disk IDs are those of the disk library
+(`tools/disklib.py`).
+
+## General
+
+- The 1616/OS shell reads plain numbers as hex. Decimal needs a leading dot:
+  `option 6 .256`, `sseg mode .16`.
+- 1616/OS V4 environment variables are set with the shell's `set` command:
+  `set -e NAME=value` sets one, `set` lists them and `set -` deletes them
+  all. Put the lines in `autoexec.shell` to keep them.
+- Some programs need more than the default 32 KB of video RAM. The amount
+  is set in the boot device's `mrdrivers` file (made with `buildmrd`) and
+  takes effect at a level 0 reset (power on, or Ctrl+Shift+F11 in the
+  window). The boot screen shows it ("64K video memory").
+- A mouse needs `--serial-a mouse` (or `mouse:ms`, or `--serial-b`). Click
+  in the window to capture the host mouse; Ctrl+Shift+F10 releases it.
+- `--crt-blur sharp` (or Ctrl+Shift+F12) suits MGR's high resolution modes.
+
+## MGR (Bellcore window manager)
+
+Sources: `mgr/README`, `mgr/doc/mgr.doc` and `mgr/doc/video.doc` on the MGR
+disks (a081, a082, a087, and an installed copy under `/mgr`).
+
+Needs:
+
+- 64 KB of video RAM. Without it MGR stops with "Incorrect video RAM space
+  setting in MRDRIVERS: fix & reboot". MGR supplies a suitable file as
+  `/mgr/mrdrivers` (no drivers in it); any `mrdrivers` set for 64 KB works,
+  such as one built while installing SSEG for its EGA modes.
+- Its environment file `/usr/lib/environ`, found through the assigns in
+  `/mgr/autoexec.shell` (`assign /mgr .`, `assign /usr/lib ./lib`). The file
+  sets the screen size (`WIDE`, `HIGH`, `MAX_X`, `MAX_Y`), `HOME`, and
+  `MGRSCREENINIT`, the program that sets up the display (`960b` gives
+  960 x 512). `MGRCLEANUP` restores the display on exit.
+- The MGR PAL, which the emulator fits by default.
+- Memory: the emulator's default 4 MB expansion is plenty.
+
+To run it from a hard disk with MGR under `/h0/mgr`:
+
+    cd /h0/mgr
+    autoexec
+    mgr -F /mgr/font-16/greek.fnt -c
+
+The Bellcore screen waits for a key; then the windows in `/mgr/.mgrc`
+open. `autoexec` also binds the command to function key 8.
+
+Mouse: MGR expects a three-button Mouse Systems ("PC Systems") mouse on
+serial A, 5-byte packets at 1200 baud and 8 bits (`autoexec` sets
+`serial a .1200 8 8 0 0`). Run the emulator with `--serial-a mouse`. Other
+settings in `environ`:
+
+| Setting | Effect |
+|---|---|
+| `MICROSOFTMOUSE` | use a two-button Microsoft mouse (3-byte packets, `serial a .1200 7 7 0 0`); both buttons together act as the third. Use `--serial-a mouse:ms` |
+| `MOUSEXSCALE`, `MOUSEYSCALE` | sensitivity, 100 = 1:1 (the installed `environ` has 160) |
+| `NONLINEARMOUSE` | move further when the mouse moves faster |
+| `JOYSTICK` | use the joystick instead (not emulated) |
+
+`mgr -m FILE` reads the mouse from another port. Alt+M (upper case M)
+disconnects MGR from the mouse and connects it again.
+
+## SSEG (Sixteen Sixteen Enhanced Graphics)
+
+Conal Walsh's windowing graphics library, a memory resident driver used by
+programs such as the examples on its disks. Release 2.7 is on b057
+(distribution, with sources of the examples and screen savers) and b058
+(installation); release 2 is on a055 with its manual. The manual is
+`sseg.csh` inside a055 `/SSEG/Help.zoo`, a zoo archive (no zoo tool is
+installed here; it was read with a throwaway extractor).
+
+Installing: boot b058 (it runs `install`), choose the parts and the target
+disk, then add `SSEG.mrd` to the boot disk's `mrdrivers` with `buildmrd` as
+the installer says, and do a level 0 reset. The boot screen then shows
+"SSEG v2.7 Resident Interface Loaded".
+
+### Commands
+
+The driver adds an `sseg` command to the shell:
+
+| Command | Effect |
+|---|---|
+| `sseg mode NN` | set the video mode (decimal: `sseg mode .16`); "Mode not available" if it cannot, for example because another program owns the screen |
+| `sseg mouse on`, `sseg mouse off` | enable or disable the mouse; the mouse settings below are read when it is enabled |
+| `sseg saver on`, `sseg saver off` | enable or disable the screen saver |
+| `sseg kill` | remove SSEG ("SSEG disabled", or "Cannot disable SSEG") |
+
+### Video modes
+
+| Mode | Picture | Colours |
+|---|---|---|
+| 0 | 320 x 200 | 16 |
+| 1 | 640 x 200 | 4 (the 1616/OS default) |
+| 12 | 320 x 350 | 16 |
+| 16 | 640 x 350 | 4 |
+
+Programs choose with `tinit(mode)`; the installer and the demos stay in the
+current mode unless asked (`ssegxmp 16` asks for mode 16). Modes 12 and 16
+are SSEG's EGA modes: they need at least 64 KB of video RAM, and a monitor
+that can show 350 lines. They set the CRTC's "EGA bit", which on a board
+with the MGR PAL selects MGR's mode; in the emulator the picture then shows
+in two-level patterns. Use `--no-mgr-pal` to see them in colour
+(`docs/emulator-design.md`, "Video modes and CRTC").
+
+### Mouse and joystick settings
+
+Environment variables, read when the mouse is enabled (`sseg mouse on`). The
+defaults are the manual's.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MOUSEPORT` | none | serial device of the mouse, `sa:` with `--serial-a mouse`. Without it the mouse is not enabled |
+| `MMCOL` | 2 | horizontal sensitivity, mickeys per pixel (larger is slower) |
+| `MMROW` | 4 | vertical sensitivity, mickeys per pixel |
+| `MSPEED` | 64 | double-speed threshold, mickeys per second |
+| `MCLICKTIME` | 25 | double-click time in ticks (`MDBLTIME` in the release 2 manual) |
+| `MSOFTMOUSE` | none | if set, a Microsoft 3-byte mouse (use `--serial-a mouse:ms`); otherwise the 5-byte mouse Applix sold |
+| `JOYSTICK` | none | if set, use the joystick instead of a mouse (not emulated) |
+| `JOYSAMPLE` | 2 | joystick sampling interval, x 20 ms |
+| `JSXSENS`, `JSYSENS` | 6, 4 | joystick sensitivity, pixels per unit of threshold |
+| `JSXTHRESH`, `JSYTHRESH` | 25, 25 | joystick movement threshold, n/128 |
+| `JSXNEG`, `JSYNEG` | 0, 0 | invert an axis if non-zero |
+| `JSSWAP` | 0 | swap the axes if non-zero |
+
+To use the mouse:
+
+    set -e MOUSEPORT=sa:
+    sseg mouse off
+    sseg mouse on
+
+with the emulator started with `--serial-a mouse`. Programs such as mw4
+(`/sseg/examples/mw4`) then take the mouse.
+
+### Screen saver settings
+
+The 2.7 driver also reads `SAVERNAME`, `SAVERTIME` and `SAVERKEY`, and the
+sample `GenSaver` reads `GENSAVER` (a command line to run as the saver).
+Their meanings are in appendix E of the 2.7 manual, which is not among the
+disks found; the release 2 manual on a055 predates them.
+
+## Open items
+
+- The SSEG 2.7 manual (with its screen saver appendix) has not been found.
+- The joystick is not emulated, so `JOYSTICK` in MGR or SSEG does nothing
+  useful.
