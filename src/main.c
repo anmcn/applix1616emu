@@ -13,6 +13,7 @@
 
 bool g_log_io;
 bool g_crt;
+bool g_mgr_pal = true;
 int g_crt_blur;
 u32 g_cpu_hz = 7500000u;
 u32 g_line_cycles = 480u;
@@ -199,6 +200,8 @@ static void usage(const char *a0)
             "  --crt                       CRT look: scan lines and beam blur (window and screen dumps;\n"
             "                              Ctrl+Shift+F12 cycles off, soft, sharp in the window)\n"
             "  --crt-blur soft|sharp       CRT blur level (implies --crt; soft is the default)\n"
+            "  --no-mgr-pal                board without the MGR PAL: CRTC MA13 does not select MGR's\n"
+            "                              1-bit mode (needed for SSEG's EGA mode, which sets MA13)\n"
             "  --wav FILE                  write the sound output to a WAV file (mono, 48 kHz)\n"
             "  --no-audio                  no sound device in window mode\n"
             "  --realtime                  pace to 7.5 MHz even when headless\n"
@@ -271,6 +274,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--realtime")) realtime = true;
         else if (!strcmp(a, "--headless")) headless = true;
         else if (!strcmp(a, "--crt")) g_crt = true;
+        else if (!strcmp(a, "--no-mgr-pal")) g_mgr_pal = false;
         else if (OPT("--crt-blur")) {
             if (!strcmp(n, "soft")) g_crt_blur = 0;
             else if (!strcmp(n, "sharp")) g_crt_blur = 1;

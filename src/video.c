@@ -11,9 +11,11 @@
  * R9 + 1 scan lines per row (interleaved in 8 KB banks: RA0-RA2 drive A13-A15,
  * so up to 8 lines and 64 KB), and the start address R12/R13 (MA0-MA11 address
  * words within a bank). MA13 (bit 5 of R12) selects MGR mode on boards with the
- * MGR PAL at U3: 1 bit per pixel at 30 MHz, 16 pixels per character, most
- * significant bit first, drawn white on black (mgr/doc/video.doc on the MGR
- * disks; the PAL itself is not dumped, so its colour output is assumed).
+ * MGR PAL at U3: the pixel clock doubles to 30 MHz and the PAL clocks each
+ * palette entry out as two half pixels, so with MGR's palette (0, 3, 12, 15)
+ * the RAM is one bit per pixel, 16 pixels per character, most significant bit
+ * first (mgr/doc/video.doc on the MGR disks). The PAL is not dumped; the half
+ * pixels' grey levels are assumed.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,7 +35,9 @@ int video_render(u32 *px, int max_w, int max_h, int *w, int *h)
     int chars = crtc_reg(1), rows = crtc_reg(6), sl = crtc_reg(9) + 1;
     if (chars <= 0 || rows <= 0) { chars = 80; rows = 50; sl = 4; }
     u32 start = ((u32)(crtc_reg(12) & 0x3F) << 8) | crtc_reg(13);
-    bool mgr = (start & 0x2000) != 0; /* MA13 selects the 30 MHz 1-bit mode (MGR PAL at U3) */
+    /* MA13 selects the 30 MHz 1-bit mode on boards with the MGR PAL at U3. Without it MA13 only drives
+     * the optional EGA vsync inverter, which SSEG sets (its "EGA bit"). */
+    bool mgr = g_mgr_pal && (start & 0x2000) != 0;
     bool m640 = via_mode640();
     int ppc = mgr ? 16 : m640 ? 8 : 4; /* pixels per character (one 16-bit word) */
     int ppb = ppc / 2;                 /* pixels per byte */
@@ -50,7 +54,15 @@ int video_render(u32 *px, int max_w, int max_h, int *w, int *h)
             u32 a = (bank + (((ma + (u32)(x / ppc)) & 0xFFF) << 1) + (u32)((x % ppc) / ppb)) & 0x7FFFF;
             u8 byte = ram[a];
             int k = x % ppb, c;
-            if (mgr) c = (byte >> (7 - k)) & 1 ? 15 : 0;
+            if (mgr) {
+                /* The PAL clocks the palette out at twice the rate: each 15 MHz pixel's 2 bits select a
+                 * palette entry, shown as two half pixels, bits 3-2 then 1-0. MGR's palette 0, 3, 12, 15
+                 * makes that one bit per pixel. A half pixel's 2 bits are drawn as grey levels (a guess). */
+                static const u8 half[4] = {0, 1, 14, 15};
+                int k640 = (x % ppc) / 2 % 4; /* the 15 MHz pixel within this byte */
+                int p = (byte >> (6 - 2 * k640)) & 3, e = g_palette[p];
+                c = half[(x & 1) ? (e & 3) : (e >> 2) & 3];
+            }
             else if (m640) c = g_palette[(byte >> (6 - 2 * k)) & 3];
             else c = k ? (byte & 15) : (byte >> 4);
             o[x] = colour(c);

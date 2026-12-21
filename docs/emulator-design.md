@@ -121,17 +121,46 @@ Programs may reprogram the 6845 freely; the display follows it:
   interrupt rate follows the program (OS ticks driven by vsync change with
   it, as on the real machine).
 
-MGR mode is the 30 MHz one-bit mode of Revision C boards with the MGR PAL at
-U3 (hardware manual, "MGR mode"). From `mgr/doc/video.doc` (Andrew Morton,
-September 1989, on the MGR disks): the PAL takes 6845 pin 17 (MA13), so
-setting R12 to `$20` selects it and 0 returns to the normal modes; the
-palette must be 0, 3, 12, 15 in that mode. The emulator always has the PAL
-fitted, takes the mode from MA13 of the start address for the whole frame,
-and draws set bits white and clear bits black, ignoring the palette (the PAL
-is not dumped, open item 8). MGR's set-up programs (`mgr/support/hires_setup`)
-range from 640 to 1440 pixels wide; `960b`, which MGR's `environ` names,
-gives 960 x 512 at 26.4 kHz and 47 Hz. Border bit 3 is used by a separate
+MGR mode is the 30 MHz one-bit mode of Revision C boards with the MGR PAL at U3
+(hardware manual, "MGR mode"). From `mgr/doc/video.doc` (Andrew Morton,
+September 1989, on the MGR disks): the PAL takes 6845 pin 17 (MA13), so setting
+R12 to `$20` selects it and 0 returns to the normal modes; the palette must be
+0, 3, 12, 15 in that mode. That requirement shows how the mode works: the PAL
+doubles the pixel clock and shows each palette entry as two half pixels, bits 3
+and 2 first, then bits 1 and 0. Each 15 MHz pixel's 2 bits select the entry, so
+with MGR's palette the RAM is one bit per pixel. The emulator models it that
+way, takes the mode from MA13 of the start address for the whole frame, and
+draws a half pixel's 2 bits as black, dark grey, light grey or white (a guess;
+the PAL is not dumped, open item 8). The PAL is fitted by default
+(`--no-mgr-pal` removes it). MGR's set-up programs (`mgr/support/hires_setup`)
+range from 640 to 1440 pixels wide; `960b`, which MGR's `environ` names, gives
+960 x 512 at 26.4 kHz and 47 Hz. Border bit 3 is used by a separate
 vsync-inversion modification for multisync monitors; it has no effect here.
+
+Conal Walsh's SSEG (EGA mode, 640 x 350) also sets MA13: its CRTC table
+(`VIDEO.EGA` on sw18, `dc.w $2000 ;zero disp reg & set EGA bit`) uses it
+for the optional vsync inverter at U65 that the hardware manual describes
+for "some monitors in EGA mode". The rest of the table is R0 101, R1 80, R6
+50 rows of R9 + 1 = 7 lines, in 640 mode, with 64 KB pages. On a board with
+the MGR PAL the same bit selects the 1-bit mode, so the two programs need
+different boards. Nothing in the registers tells them apart reliably: MGR's
+`1024` set-up uses SSEG's R0 and R1, and MGR leaves EN640 set as SSEG does.
+The emulator therefore makes the PAL a board option: fitted by default, and
+`--no-mgr-pal` for a board without it, where MA13 has no effect on the
+picture. How real machines with the MGR PAL ran SSEG is open item 8.
+
+SSEG 2.7 (b057, b058; manual `sseg.csh` in a055 `/SSEG/Help.zoo`) offers modes 0
+(320 x 200), 1 (640 x 200), 12 (320 x 350) and 16 (640 x 350). Programs choose
+with `tinit(mode)`, and the shell with `sseg mode .16` (the 1616/OS shell reads
+plain numbers as hex, so `sseg mode 16` asks for mode 22 and gets mode 1). Modes
+12 and 16 need at least 64 KB of video RAM in `MRDRIVERS`; the installer and the
+demos stay in mode 1 unless asked. In mode 16 with the MGR PAL fitted, each
+2-bit pixel is clocked out as two half pixels from its palette entry: the
+picture is 1280 x 350, which the window scales to the same layout, and colours
+become two-level patterns set by SSEG's palette (white and black stay as they
+are). This is probably close to what a real board with the PAL showed, and fits
+users' memory that one machine ran both MGR and SSEG. `--no-mgr-pal` gives the
+640 x 350 picture in colour.
 
 Running MGR from a hard disk image: MGR needs 64 KB of video RAM, set in the
 boot device's `mrdrivers` (MGR supplies one as `/mgr/mrdrivers`); with the
@@ -447,8 +476,12 @@ the memory board driver can be loaded from a floppy's `mrdrivers`.
 7. **CRT look.** The `--crt` beam widths and blur were set by eye. Photos of
    a 1616 on its usual monitor would show whether the scan lines should be
    stronger or weaker, and whether the colours were RGB-sharp or softer.
-8. **MGR PAL.** The U3 PAL is not dumped. The emulator assumes set bits are
-   white and clear bits black, most significant bit first, whatever the
-   palette (MGR sets 0, 3, 12, 15, which would give that), and that RA2
-   reaches A15. A PAL dump, or a photo of MGR on a real 1616 with another
-   palette, would confirm or correct this.
+8. **MGR PAL.** The U3 PAL is not dumped. Whether it uses more than MA13 to
+   select the 1-bit mode (which would let SSEG's EGA mode run on the same board)
+   is not known; SSEG 2.7's CRTC table was not found in its binaries, so it may
+   differ from the sw18 source. The emulator models the PAL as clocking each
+   palette entry out as two half pixels (bits 3-2, then 1-0), which fits the
+   documented palette setting and the user's memory of the board. Still assumed:
+   the grey levels for half-pixel values 1 and 2, and that RA2 reaches A15. A
+   PAL dump, or a photo of MGR on a real 1616 with another palette, would
+   confirm or correct this.
