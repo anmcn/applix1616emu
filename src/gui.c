@@ -20,7 +20,7 @@ static u32 *pixels;
 static int want_reset; /* 1 = warm (F11), 2 = power cycle (Ctrl+Shift+F11) */
 static bool want_shot;
 
-enum { MAXW = 1024, MAXH = 512 };
+enum { MAXW = 2048, MAXH = 1024 }; /* MGR modes reach 1440 wide and 512 high */
 
 /* XT set 1 make codes indexed by SDL scancode; 0 = unmapped */
 static const u8 xt[SDL_NUM_SCANCODES > 512 ? 512 : SDL_NUM_SCANCODES] = {

@@ -8,7 +8,12 @@
  * 2-bit values to colours.
  *
  * Geometry comes from the CRTC: R1 characters (16 bits each) per row, R6 rows,
- * R9 + 1 scan lines per row (interleaved in 8 KB banks).
+ * R9 + 1 scan lines per row (interleaved in 8 KB banks: RA0-RA2 drive A13-A15,
+ * so up to 8 lines and 64 KB), and the start address R12/R13 (MA0-MA11 address
+ * words within a bank). MA13 (bit 5 of R12) selects MGR mode on boards with the
+ * MGR PAL at U3: 1 bit per pixel at 30 MHz, 16 pixels per character, most
+ * significant bit first, drawn white on black (mgr/doc/video.doc on the MGR
+ * disks; the PAL itself is not dumped, so its colour output is assumed).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,22 +31,29 @@ static u32 colour(int c)
 int video_render(u32 *px, int max_w, int max_h, int *w, int *h)
 {
     int chars = crtc_reg(1), rows = crtc_reg(6), sl = crtc_reg(9) + 1;
+    if (chars <= 0 || rows <= 0) { chars = 80; rows = 50; sl = 4; }
+    u32 start = ((u32)(crtc_reg(12) & 0x3F) << 8) | crtc_reg(13);
+    bool mgr = (start & 0x2000) != 0; /* MA13 selects the 30 MHz 1-bit mode (MGR PAL at U3) */
     bool m640 = via_mode640();
-    if (chars <= 0 || rows <= 0 || sl <= 0 || sl > 4) { chars = 80; rows = 50; sl = 4; }
-    int width = chars * (m640 ? 8 : 4), height = rows * sl;
+    int ppc = mgr ? 16 : m640 ? 8 : 4; /* pixels per character (one 16-bit word) */
+    int ppb = ppc / 2;                 /* pixels per byte */
+    int width = chars * ppc, height = rows * sl;
     if (width > max_w || height > max_h) return -1;
     const u8 *ram = obram();
     u32 base = (u32)(g_vidlatch & 15) << 15;
-    int stride = chars * 2;
     for (int y = 0; y < height; y++) {
-        u32 line = base + (u32)(y / sl) * stride + ((u32)(y % sl) << 13);
+        u32 ma = start + (u32)(y / sl) * (u32)chars; /* the CRTC's address at the start of this row */
+        u32 bank = base + ((u32)(y % sl & 7) << 13); /* RA0-RA2 select the 8 KB bank */
+        u32 *o = px + y * max_w;
         for (int x = 0; x < width; x++) {
-            u32 a = (line + (m640 ? x / 4 : x / 2)) & 0x7FFFF;
+            /* MA0-MA11 address words within the bank; the higher MA bits do not reach the RAM. */
+            u32 a = (bank + (((ma + (u32)(x / ppc)) & 0xFFF) << 1) + (u32)((x % ppc) / ppb)) & 0x7FFFF;
             u8 byte = ram[a];
-            int c;
-            if (m640) c = g_palette[(byte >> (6 - 2 * (x & 3))) & 3];
-            else c = (x & 1) ? (byte & 15) : (byte >> 4);
-            px[y * max_w + x] = colour(c);
+            int k = x % ppb, c;
+            if (mgr) c = (byte >> (7 - k)) & 1 ? 15 : 0;
+            else if (m640) c = g_palette[(byte >> (6 - 2 * k)) & 3];
+            else c = k ? (byte & 15) : (byte >> 4);
+            o[x] = colour(c);
         }
     }
     *w = width;
@@ -60,7 +72,7 @@ u32 video_border_rgb(void)
 
 bool video_write_ppm(const char *path)
 {
-    enum { MW = 1024, MH = 512 };
+    enum { MW = 2048, MH = 1024 };
     u32 *px = calloc(MW * MH, sizeof *px);
     int w, h, stride = MW;
     if (!px || video_render(px, MW, MH, &w, &h) < 0) { free(px); return false; }

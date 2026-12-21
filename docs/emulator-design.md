@@ -78,8 +78,8 @@ Peripheral details:
 | `cpu` (Musashi) | 68000 | Cycle-counted `m68k_execute()` slices |
 | `via6522.c` | 6522 VIA | Timers 1 and 2 on the E clock (CPU clock / 10), shift register (keyboard), port A control bits, CA2 = vsync, CB1/CB2 = keyboard |
 | `scc8530.c` | Z8530 | Both channels; channel to host via pty, TCP or stdio. Interrupt vector simulated by the OS, so no vector register is needed |
-| `crtc6845.c` | 6845 | Registers 0 to 13; supplies hsync/vsync timing and the vsync interrupt (about 50 Hz) |
-| `video.c` | Frame buffer to window | 320x200 at 16 colours or 640x200 at 4 of 16 colours through the palette; border colour; page base from the video latch |
+| `crtc6845.c` | 6845 | Registers 0 to 13; line length from R0 and frame length from R4, R5 and R9, so the vsync interrupt follows reprogrammed timing (about 50 Hz for the OS, 47 Hz for MGR's 960 x 512) |
+| `video.c` | Frame buffer to window | 320 and 640 modes and MGR's 1-bit mode, geometry and start address from the CRTC; border colour; page base from the video latch. See "Video modes and CRTC" |
 | `crt.c` | Monitor look (optional) | `--crt`: scan lines and beam blur, see "CRT look" |
 | `kbd.c` | XT keyboard | SDL key to XT scan code; delivered through the VIA shift register |
 | `ncr5380.c` | NCR5380 | Register file at `FFDE00`, including the pseudo-DMA ports at `+$100` and `+$180`. Initiator-only |
@@ -90,9 +90,10 @@ Peripheral details:
 
 ### Timing model
 
-The scheduler runs the CPU in one-scanline slices (64 microseconds, about 480
-CPU cycles at 7.5 MHz). After each slice the CRTC, VIA timers and SCC are
-advanced by the elapsed cycles, and the interrupt level is recalculated. The
+The scheduler runs the CPU in slices of 120 cycles at 7.5 MHz (a quarter of
+the OS's 64 microsecond scan line). After each slice the CRTC is advanced by
+whole scan lines of (R0 + 1) characters of 533 ns, and the VIA timers and SCC
+by the elapsed cycles, and the interrupt level is recalculated. The
 main loop paces to real time using SDL ticks, with an option to run unthrottled.
 
 ### Headless mode and testing
@@ -103,6 +104,43 @@ main loop paces to real time using SDL ticks, with an option to run unthrottled.
   SCSI target using small generated images.
 - A scripted boot test: run for N cycles, check that the console banner text
   appears on the serial channel or in a captured frame.
+
+### Video modes and CRTC
+
+Programs may reprogram the 6845 freely; the display follows it:
+
+- R1 characters per row, R6 rows and R9 + 1 scan lines per row (up to 8)
+  set the picture size. Each character is one 16-bit word: 4 pixels in 320
+  mode, 8 in 640 mode, 16 in MGR mode.
+- The start address R12/R13 is honoured. MA0 to MA11 address words within
+  an 8 KB bank, and RA0 to RA2 select the bank (A13 to A15), so a frame can
+  span 64 KB from the video page; higher MA bits do not reach the RAM. The
+  RA2 to A15 connection is inferred: MGR's 512-line modes use 8 lines per
+  row and a 64 KB picture from page 14.
+- R0 sets the line length and R4, R5 and R9 the frame length, so the vsync
+  interrupt rate follows the program (OS ticks driven by vsync change with
+  it, as on the real machine).
+
+MGR mode is the 30 MHz one-bit mode of Revision C boards with the MGR PAL at
+U3 (hardware manual, "MGR mode"). From `mgr/doc/video.doc` (Andrew Morton,
+September 1989, on the MGR disks): the PAL takes 6845 pin 17 (MA13), so
+setting R12 to `$20` selects it and 0 returns to the normal modes; the
+palette must be 0, 3, 12, 15 in that mode. The emulator always has the PAL
+fitted, takes the mode from MA13 of the start address for the whole frame,
+and draws set bits white and clear bits black, ignoring the palette (the PAL
+is not dumped, open item 8). MGR's set-up programs (`mgr/support/hires_setup`)
+range from 640 to 1440 pixels wide; `960b`, which MGR's `environ` names,
+gives 960 x 512 at 26.4 kHz and 47 Hz. Border bit 3 is used by a separate
+vsync-inversion modification for multisync monitors; it has no effect here.
+
+Running MGR from a hard disk image: MGR needs 64 KB of video RAM, set in the
+boot device's `mrdrivers` (MGR supplies one as `/mgr/mrdrivers`); with the
+OS default of 32 KB it stops with "Incorrect video RAM space setting in
+MRDRIVERS". It reads `/usr/lib/environ` through the assigns in
+`/mgr/autoexec.shell`, so run that from the `mgr` directory first. Checked
+with a 4 MB 68010: `mgr -F /mgr/font-16/greek.fnt -c` shows the Bellcore
+screen and, after a key, the two shell windows from `.mgrc`. The mouse is
+not emulated.
 
 ### CRT look
 
@@ -118,9 +156,13 @@ converted back. The border is part of the picture, so it gets scan lines
 too.
 
 The result is always 1280 x 960 (4:3) and is scaled to the window with linear
-filtering. A changed frame takes about 8 ms (640 x 200, one core); an
-unchanged frame is detected and costs nothing, and the emulation itself uses
-about 1% of a core, so this fits in the 20 ms frame time. With `--crt`,
+filtering. A changed frame takes about 6 ms for a typical 640 x 200 screen
+(10 ms for one full of random pixels) and about 14 ms for MGR's 960 x 512,
+on one core; black pixels are skipped, and an unchanged frame is detected
+and costs nothing. The emulation itself uses about 1% of a core, so this
+fits in a frame time. The beam has a fixed size on the screen, so in units
+of scan lines it widens with the line count: 512-line modes merge their
+lines instead of showing gaps, as on a real tube. With `--crt`,
 `--dump-fb`, `--dump-fb-at` and F12 write the simulated 1280 x 960 picture;
 without it they write the exact frame, which is what the tests compare.
 
@@ -341,7 +383,10 @@ Known limitations:
   (`--baud`).
 - VIA: no pulse counting on PB6, no PB7 timer output, CB1/CB2 not modelled
   (the shift register is loaded directly).
-- CRTC status register and light pen are not modelled.
+- CRTC status register and light pen are not modelled. Interlace (R8), the
+  vsync width, the cursor and changing mode or start address part way down a
+  frame are not modelled either; the display uses the registers as they are
+  when the frame is drawn.
 - Audio: multiplexer output 0 is the right channel and output 1 the left (from
   the schematics). Outputs 2 and 3 are the user port outputs AO0 and AO1 and are
   not played. Capacitor decay is ignored. The analogue inputs and the DAC-based
@@ -395,3 +440,8 @@ the memory board driver can be loaded from a floppy's `mrdrivers`.
 7. **CRT look.** The `--crt` beam widths and blur were set by eye. Photos of
    a 1616 on its usual monitor would show whether the scan lines should be
    stronger or weaker, and whether the colours were RGB-sharp or softer.
+8. **MGR PAL.** The U3 PAL is not dumped. The emulator assumes set bits are
+   white and clear bits black, most significant bit first, whatever the
+   palette (MGR sets 0, 3, 12, 15, which would give that), and that RA2
+   reaches A15. A PAL dump, or a photo of MGR on a real 1616 with another
+   palette, would confirm or correct this.

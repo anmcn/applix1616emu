@@ -1,7 +1,9 @@
 /* 6845 / 6545 CRT controller: registers plus the frame timing the OS needs
  * (a vertical sync pulse into VIA CA1 about every 20 ms).
  *
- * The emulator calls crtc_advance_line() once per scan line (64 us, 15625 Hz).
+ * The emulator calls crtc_advance_line() once per scan line. A line is R0 + 1
+ * characters of 533 ns (16 bits shifted out at 15 or 30 MHz), so 64 us with
+ * the OS's R0 = 119 and less in MGR's high resolution modes.
  * Frame length = (R4 + 1) * (R9 + 1) + R5 lines; vsync starts at R7 * (R9 + 1)
  * and lasts 16 lines (fixed on the 6845).
  */
@@ -18,6 +20,13 @@ void crtc_reset(void) { /* registers survive a reset: the OS uses R14/R15 to det
 
 u8 crtc_reg(int n) { return regs[n & 31]; }
 unsigned long crtc_frames(void) { return frames; }
+
+u32 crtc_line_cycles(void)
+{
+    u32 chars = regs[0] + 1u;
+    if (chars < 16) chars = 120; /* not programmed yet (power on): use the OS's value */
+    return (u32)((u64)chars * CPU_HZ / 1875000u);
+}
 
 int crtc_frame_lines(void)
 {

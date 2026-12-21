@@ -79,6 +79,7 @@ void crtc_write(int rs, u8 v);
 void crtc_advance_line(void);       /* called once per scan line */
 u8 crtc_reg(int n);
 int crtc_frame_lines(void);
+u32 crtc_line_cycles(void);         /* CPU cycles per scan line, from R0 */
 unsigned long crtc_frames(void);
 
 /* ---- audio.c ---- */

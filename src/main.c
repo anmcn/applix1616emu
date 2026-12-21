@@ -368,7 +368,11 @@ int main(int argc, char **argv)
             if (used <= 0) used = LINE_CYCLES / 4;
         }
         base_cycles += (u64)used;
-        for (line_acc += (u64)used; line_acc >= LINE_CYCLES; line_acc -= LINE_CYCLES) crtc_advance_line();
+        line_acc += (u64)used;
+        for (u32 lc = crtc_line_cycles(); line_acc >= lc; lc = crtc_line_cycles()) {
+            line_acc -= lc;
+            crtc_advance_line();
+        }
         via_advance(base_cycles);
         scc_advance(base_cycles);
         audio_advance(base_cycles);
