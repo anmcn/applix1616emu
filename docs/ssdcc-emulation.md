@@ -213,6 +213,42 @@ Consequences for the 1616:
 - `hdconfig` must be the copy linked with Greyham's library: the January
   1989 `hdconfig` reads the partition table as `1B` unit 16, block 0.
 
+## ZRDOS (CP/M on the card)
+
+Applix sold a CP/M expansion for the card ($150): "a revised ZPAL chip,
+called CZPAL, 64k of static RAM (to replace the normal 8 k), and the ZRDOS
+and ZCPR3 software, as ported by Conal Walsh", able to read Microbee CP/M
+disks (card manual, section 1; Quick Reference Guide, which lists it as a
+commercial item). The manual says the latch's MAP bit "is used by the CP/M
+convention". CP/M needs RAM from `0000`, so MAP probably maps RAM over the
+EPROM; this is an inference, and the CZPAL equations are not in
+`docs/programmables`.
+
+The library has three builds, binaries only:
+
+| Disk | Files | Dates |
+|---|---|---|
+| a052 | `ZRDOS.XREL` (loader), `Z80.SYS` (8,960 bytes), `68K.SYS`, `CONFIG.EXEC`, `ZSTOP.XREL` | 1989 |
+| a093 | the same set, plus `68K.XREL`, `con.shell` and `68k.zoo` (an older copy of the same three files) | 1989 to 1995 |
+| a108 | the same set, `Z80.SYS` 9,984 bytes | 1990 to 1995 |
+
+sw11 `/zrdos` has Joe Moschini's transfer tools (`atoz`, `ztoa`, `zd`, with
+Hi-Tech C source) and `ZRDOS.RAM` (73,728 bytes), a CP/M disk image that
+the tools expect on `/rd`.
+
+From the strings: `zrdos.xrel` ("ZRDOS loader program", needs 1616/OS V4)
+loads `Z80.SYS` into the card and `68K.SYS` into the 1616, copying
+`/RD/68K.XREL`; `68K.SYS` is the 1616 side ("Return to ZRDOS?",
+"Returning to 1616/OS..."); `Z80.SYS` is ZRDOS itself ("Copyright (C) 1984,
+1985 Dennis L. Wright", "Copyright (c) 1988 Conal Walsh for Applix",
+"50944 bytes free", "Insert ZRDOS into drive A"). The disks' start-up
+scripts set `option 6` and run `zrdos`; `zstop` disables it.
+
+For the emulator this needs the Z80 level with 64 KB of card RAM and the
+CZPAL's MAP behaviour (open item 6). How ZRDOS reaches its disks (the card's
+floppies, the 1616 RAM disk through `68K.SYS`, or both) is not known without
+a disassembly. ZRDOS was sold, so the images are for local use only.
+
 ## The emulator today
 
 `src/ssdcc.c` implements block read and write, error message, flush, ROM
@@ -254,6 +290,39 @@ Rough size: 40 to 70 credits for phases 1 to 3, most of it in the WD1772
 (timing and the format path) and in finding why firmware stalls without a
 disassembly. Phase 1 alone is about 8 to 12.
 
+## Disassembling the V2.2 ROM
+
+A targeted disassembly, not a full one, is worth doing when either
+whole-drive SCSI images (`docs/ssdcc-hard-disk.md`, "Proposed: whole-drive
+images") or the Z80 level is started; neither needs it before then.
+
+What it would settle: the partition table's place on the drive, unit 16's
+block number and the table format (hard disk open items 1 to 3); the block
+to track, side and sector mapping (item 2 below); the NCR5380 register
+mapping from the ROM's port accesses (item 1); the ROM's real error codes;
+and whether the three V2.2 dumps are different builds (item 3).
+
+Approach and size:
+
+- Targeted, about 6 to 12 credits: start at the command dispatch (easy to
+  find from the protocol and the strings) and follow block read and write,
+  unit 16, the error message table, and the 5380 and WD1772 routines. The
+  findings go into the specs, not a full listing.
+- A full annotated disassembly of the 24 KB would be about 30 to 60
+  credits, mostly on code the emulator would never need (formatting, raw
+  sector access, the SCSI command pass-through).
+- No Z80 disassembler is installed; `z80dasm` from the distribution is the
+  simplest choice (installing it needs the user's go-ahead).
+
+Alternative: phase 1 of the Z80 level (about 8 to 12 credits) can run the
+real ROM with port and memory tracing, which answers unit 16 and the block
+mapping by observation. The 5380 register layout and the WD1772's
+expectations are still needed before phases 2 and 3, so a short look at
+those routines would come first.
+
+Order: if whole-drive images come next, disassemble first; if the Z80
+level comes next, build phase 1 and disassemble only where the ROM stalls.
+
 ## Open items
 
 1. NCR5380 register mapping on the Z80 side: which address lines select its
@@ -273,3 +342,8 @@ disassembly. Phase 1 alone is about 8 to 12.
    connector). Only needed for phase 4.
 5. How the card's diagnostic mode (input port bit 3) is entered, and whether
    any test needs it.
+6. What the CZPAL changes for CP/M: presumably MAP (latch bit 7) puts RAM at
+   `0000`–`5FFF` in place of the EPROM. Needs a CZPAL dump or the ZRDOS
+   `Z80.SYS` disassembled.
+7. How ZRDOS and `68K.SYS` talk: the commands used over the card's
+   handshake, and which disks ZRDOS uses.
