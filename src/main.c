@@ -226,6 +226,7 @@ static void usage(const char *a0)
             "  --break ADDR                stop at an address (hex)\n"
             "  --disasm START:END          disassemble memory (hex) and exit\n"
             "  --watch ADDR                log CPU writes to the long at ADDR (hex)\n"
+            "  --log-rom-writes            log the first write to each ROM address (writes there are lost)\n"
             "  --break-after CYCLES        only honour --break after this many cycles\n"
             "  --dump-mem ADDR             print 128 bytes of memory at exit (hex address)\n",
             a0);
@@ -276,6 +277,7 @@ int main(int argc, char **argv)
         else if (OPT("--rom-l")) rol = n;
         else if (OPT("--ram-exp")) expmb = atoi(n);
         else if (!strcmp(a, "--smartwatch")) smartwatch_fit(NULL);
+        else if (!strcmp(a, "--log-rom-writes")) g_log_rom_writes = true;
         else if (OPT("--smartwatch-time")) {
             if (!smartwatch_fit(n)) {
                 fprintf(stderr, "--smartwatch-time takes \"YYYY-MM-DD HH:MM:SS\", 1980 to 2079\n");
@@ -488,6 +490,7 @@ int main(int argc, char **argv)
     if (dump && !video_write_ppm(dump)) fprintf(stderr, "cannot render display to %s\n", dump);
     ssdcc_report();
     ncr_report();
+    bus_report_rom_writes();
     control_close();
     audio_shutdown();
     if (gui) gui_shutdown();

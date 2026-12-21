@@ -41,6 +41,8 @@ void bus_clear_halt(void);
 void bus_instruction_start(void); /* called before each instruction */
 void bus_watch(u32 lo, u32 hi); /* log CPU writes that touch [lo, hi) */
 u8 bus_peek8(u32 addr);      /* no side effects, no bus errors; 0xFF if unmapped */
+extern bool g_log_rom_writes; /* --log-rom-writes */
+void bus_report_rom_writes(void);
 u32 obram_base(void);
 const u8 *obram(void);       /* 512 KB on-board RAM */
 u8 *bus_ram_ptr(u32 addr, u32 len); /* host pointer into RAM, or NULL */

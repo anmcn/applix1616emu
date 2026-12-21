@@ -219,6 +219,32 @@ static inline void watch_check(u32 a, int size, u32 v)
     if (a < watch_hi && a + size > watch_lo) emu_log("WRITE%d %06x <- %0*x", size, a, size * 2, v);
 }
 
+/* --log-rom-writes: a write to the ROM area is dropped, as on the board, so a
+ * program or OS write to initialised data (which sits in ROM) is lost without
+ * a trace. Log the first write to each address (the log line has the PC) and
+ * count them all; bus_report_rom_writes() prints the total at exit. */
+bool g_log_rom_writes;
+static u32 romw_addr[256];
+static int romw_n;
+static unsigned long long romw_total;
+
+static void rom_write(u32 a, int size, u32 v)
+{
+    if (!g_log_rom_writes) return;
+    romw_total++;
+    for (int i = 0; i < romw_n; i++)
+        if (romw_addr[i] == a) return;
+    if (romw_n < 256) romw_addr[romw_n++] = a;
+    emu_log("ROM write%d %06x <- %0*x", size, a, size * 2, v);
+}
+
+void bus_report_rom_writes(void)
+{
+    if (g_log_rom_writes)
+        fprintf(stderr, "rom writes: %llu to %d address%s%s\n", romw_total, romw_n, romw_n == 1 ? "" : "es",
+                romw_n == 256 ? " (or more)" : "");
+}
+
 /* A bus error raised while the CPU is still taking a bus error (for example the
  * stack is unmapped) is a double bus fault: the real 68000 halts. Musashi's own
  * reaction is to read an address that bus errors again, which would recurse
@@ -287,7 +313,7 @@ static inline void write_byte(u32 a, u8 v)
     u8 *p = ram_at(a);
     if (p) { *p = v; return; }
     switch (a >> 20) {
-    case 5: return; /* ROM: write has no effect (but ended the overlay) */
+    case 5: rom_write(a, 1, v); return; /* ROM: no effect (but ended the overlay) */
     case 6:
     case 7: io_write8(a, v); return;
     case 15:
@@ -340,7 +366,7 @@ void m68k_write_memory_16(unsigned int a, unsigned int v)
     overlay = false;
     if ((p = ram_at(a)) != NULL) { p[0] = (u8)(v >> 8); p[1] = (u8)v; return; }
     switch (a >> 20) {
-    case 5: return;
+    case 5: rom_write(a, 2, v); return;
     case 6:
     case 7: write_byte(a, (u8)(v >> 8)); write_byte(a + 1, (u8)v); return;
     case 15:
