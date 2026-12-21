@@ -251,8 +251,10 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
   disk, installs `/s0` to `/s3` for SCSI ID 0, one per partition;
   `xscsidvr.mrd` is the same driver for ID 1, as `/x0` to `/x3`. So the
   machine boots from a floppy (or `/h0`) and then uses `/s0`. Disk a086 has a
-  ready-made `scsi_mrdrivers`. ROM V4.7a builds the driver into the ROM
-  (`ksrc/ssrom/scsidvr.c`), but no image of that ROM is available.
+  ready-made `scsi_mrdrivers`. The V4.7a source tree has the driver
+  (`ksrc/ssrom/scsidvr.c`, `scsi.c`, `haulio.as`), but its makefile does not
+  link them into the ROM and nothing calls `scsi_init()`, so V4.7a needs the
+  MRD too.
 - **Address map.** The registers are at `$FFDE00` + 8 x n (n = 0 to 7), on the
   upper data lane. `$FFDF00` (output) and `$FFDF30` (input) are the same data
   registers through the wait state generator: the SCSI PAL holds /DTACK until
