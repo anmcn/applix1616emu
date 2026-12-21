@@ -4,3 +4,6 @@ build/
 *.img
 *.o
 /software/disks/
+
+# Applix ROM images (supplied by the user; may be a symlink)
+/rom

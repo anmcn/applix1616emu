@@ -1,0 +1,81 @@
+# Applix 1616 emulator
+
+An emulator for the Applix 1616, a 68000-based kit computer designed in
+Australia in the mid-1980s. It runs the real 1616/OS ROM (tested with V4.5a) and
+boots to the shell, and with the SSDCC disk co-processor card it runs software
+from floppy and SCSI hard disk images.
+
+It is written in C, uses the [Musashi](https://github.com/kstenerud/Musashi)
+68000 core and SDL2, and ignores the MMU.
+
+## What works
+
+- 68000 at 7.5 MHz or 68010 at 15 MHz, with up to 4 MB of expansion RAM.
+- Video: the 320 and 640 pixel modes with the palette and border colour, CRTC
+  reprogramming (used by MGR and SSEG), and MGR's 1-bit mode through the MGR PAL
+  board option. An optional CRT look adds scan lines and beam blur.
+- XT keyboard, sound (live, or recorded to a WAV file), and both SCC serial
+  channels (stdio, pty, TCP, file, or a Mouse Systems or Microsoft serial
+  mouse).
+- The SSDCC card at the command level: `/f0` and `/f1` floppies and `/h0` and
+  `/h1` SCSI disks, from image files.
+- A control socket for changing disks, resetting and typing while running
+  (`tools/emu1616ctl`), and a disk library tool (`tools/disklib.py`).
+- Headless runs with screen dumps, instruction tracing, breakpoints and a
+  disassembler, for debugging.
+
+Not yet done: the memory board's NCR5380 SCSI interface, booting whole-drive
+SCSI images, and the SSDCC's own Z80. See the open items in
+[docs/emulator-design.md](docs/emulator-design.md).
+
+## You need a ROM
+
+No Applix ROMs, software or disk images are included. Supply your own 1616/OS
+ROM as two halves, by default `rom/1616_U25H.rom` and `rom/1616_U26L.rom`, or
+point to them with `--rom-h` and `--rom-l`.
+
+## Building
+
+You need a C compiler, `make`, `pkg-config` and the SDL2 development package
+(`libsdl2-dev` on Debian and Ubuntu).
+
+    make
+    ./build/emu1616
+
+`make test` runs the smoke tests. They need the ROM; the disk tests are skipped
+when the disk collection under `software/` is not present.
+
+## Running
+
+    ./build/emu1616 --fd0 disk.img --hd0 hdd.img
+
+`./build/emu1616 --help` lists every option. Disk images are written in place,
+so keep copies of the ones you care about or make them read only.
+
+Keys in the window:
+
+| Key | Action |
+|---|---|
+| F11 | Reset button (warm reset) |
+| Ctrl+Shift+F11 | Power cycle (level 0 start) |
+| F12 | Screenshot |
+| Ctrl+Shift+F12 | CRT look: off, soft, sharp |
+| Ctrl+Shift+F10 | Release the captured mouse |
+
+## Documentation
+
+- [docs/emulator-design.md](docs/emulator-design.md): design, hardware
+  findings, status and open items.
+- [docs/software-notes.md](docs/software-notes.md): running MGR and SSEG, and
+  their mouse settings.
+- [docs/ssdcc-hard-disk.md](docs/ssdcc-hard-disk.md) and
+  [docs/ssdcc-emulation.md](docs/ssdcc-emulation.md): the SSDCC card and the
+  plan for emulating it fully.
+- [docs/os-defects.md](docs/os-defects.md) and
+  [docs/68010-scheduler-frame.md](docs/68010-scheduler-frame.md): defects found
+  in 1616/OS V4.5a, and the emulator's workaround for its scheduler on a 68010.
+
+## Licence
+
+MIT; see [LICENSE](LICENSE). The vendored Musashi and SoftFloat code keep their
+own licences.
