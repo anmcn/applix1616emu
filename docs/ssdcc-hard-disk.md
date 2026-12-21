@@ -23,6 +23,8 @@ Sources read:
   (a086 `/scsi`) and `scsiutil.c` (b006 `/scsi`).
 - The ROM release notes and utility sources on a077 (section "ROM release
   notes").
+- Greyham's replacement firmware and its hard disk driver (sw07, b144);
+  summarised in `docs/ssdcc-emulation.md`, "Greyham's firmware".
 - SCSI supplement (`docs/Applix-1617-SCSI-Hard-Disk-Supplement.pdf`),
   chapters 2 and 3.
 
@@ -54,7 +56,9 @@ only when it is used, and at start-up as a 10 s pause while `mon.c` retries
 `hdconfig` reads and writes the table as one 1 KB block with `hread(1, buf, 16)`
 and `hwrite(1, buf, 16)`: unit 16, block number 1. The comment says "in Vers >
 2.2 block No. is the scsi device ID", and the value passed is `1`, which is the
-ID 0 bit mask (`changeid(0) = 1 << 0`). What block 1 of unit 16 means to a V2.2
+ID 0 bit mask (`changeid(0) = 1 << 0`). Every copy from February 1989 on passes
+1; the January 1989 copy on Greyham's disk (sw07 `/harddisk`) passes block 0, so
+the convention changed between them. What block 1 of unit 16 means to a V2.2
 ROM, and where on the drive the table is stored, is not stated, beyond the
 release notes' "stored on SCSI drive 0, LUN 0". Partitions on SCSI ID 0, LUN 0
 start at 512-byte sector 2 (`BLOCK_OFFSET`), so the table most likely occupies
@@ -115,8 +119,11 @@ format the V2.2 ROM reads is open item 2.
 (`$25`: capacity and block length, read back from `$7900` with
 `DCC_READMEM`) and REQUEST SENSE (`$03`, 40 bytes). It probes IDs 0 to 3 and
 LUNs 0 to 3 for the size display. The 1989 headers also define
-`DCC_SCSREAD` 27 and `DCC_SCSWRITE` 28 (raw SCSI block access), dropped from
-the 1990 headers.
+`DCC_SCSREAD` 27 and `DCC_SCSWRITE` 28, dropped from the 1990 headers. These
+are the block read and write of Greyham's HD firmware, where the unit is the
+partition number; with that firmware the ROM's `/h0` and `/h1` do not work
+and his `hddvr.c` MRD installs one device per partition, with bitmap
+buffers sized from each root block.
 
 ## Size limits
 

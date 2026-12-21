@@ -389,7 +389,9 @@ the memory board driver can be loaded from a floppy's `mrdrivers`.
    SSDCC covers the OS driver. Programs that load code into the Z80, format
    disks or use the card's serial port would need it. It needs a Z80 core, the
    SSDCC ROM (available in `docs/programmables`), a WD1772, the Z80-side 5380
-   and a Z8530 for its serial ports. Not estimated yet.
+   and a Z8530 for its serial ports. The card hardware, the firmware images
+   available (Applix V1.4 and V2.2, Greyham's A.4e) and a phased plan are in
+   `docs/ssdcc-emulation.md`, estimated there at 40 to 70 credits.
 7. **CRT look.** The `--crt` beam widths and blur were set by eye. Photos of
    a 1616 on its usual monitor would show whether the scan lines should be
    stronger or weaker, and whether the colours were RGB-sharp or softer.

@@ -1,0 +1,275 @@
+# SSDCC emulation
+
+How the emulator models the 1617 disk co-processor card (SSDCC): what it does
+now, and what running the card's own Z80 firmware would take. The 68000 side
+of hard disks (units, partition table, size limits) is in
+`docs/ssdcc-hard-disk.md`; this document is about the card.
+
+Sources read:
+
+- The card manual, `docs/Applix-1617-Disk-Co-processor-Card.htm`, section 2
+  (design overview: Z80 memory and I/O maps, input port, drive select latch,
+  interrupts, wait states, 68000 interface) and the start of section 3
+  (floppy interface). The WD1772 command summary later in section 3 and the
+  diagnostic listing in the appendix were skimmed, not read in full.
+- Mark Harvey's ROM release notes on a077 (summarised in
+  `docs/ssdcc-hard-disk.md`, "ROM release notes").
+- Greyham's replacement firmware, version A.4e, 12 January 1989, on sw07
+  (b144 holds the same files, sw06 an older driver set): `doc/dc.doc` (the
+  protocol manual), `doc/changes.doc`, `doc/utilitys.doc`, `doc/drives.doc`,
+  `harddisk/harddisk.doc`, `read.me`, `mrd/hddvr.c`, `inc/ssdd.h`,
+  `inc/checkver.inc`, `loaddc.shell`, and the firmware images in `/hex`.
+- The emulator's own `src/ssdcc.c`.
+
+- `docs/programmables/SSDCC V2.2/PAL16L8 ZPAL1 V8.pld.txt`, a 2023
+  reconstruction of the Z80 decode PAL marked "first draft guess ... Not
+  tested yet"; it agrees with the manual's maps.
+
+Not read: the card schematic, the SPAL equations, and the Z80 code of any
+firmware (none has been disassembled).
+
+## Two levels of emulation
+
+1. **Command level (built).** `src/ssdcc.c` answers the byte protocol the
+   68000 sees: each command is decoded and carried out against flat 1 KB
+   block images. No Z80 runs. This is enough for 1616/OS's own driver, the
+   boot, `blockdev` and the disk utilities that use block read and write.
+2. **Z80 level (proposed).** Run a Z80 at 8 MHz with the card's EPROM, RAM,
+   latch, input port and handshake registers, and emulate the WD1772 and,
+   for hard disks, the card's NCR5380. Everything the firmware does then
+   works without the emulator knowing the protocol: Z80 memory access and
+   calls, the SCSI commands `hdconfig` sends, sector-level floppy access
+   (MS-DOS disks), formatting, the card's serial ports, and replacement
+   firmware such as Greyham's.
+
+The command level stays useful at the Z80 level as a fallback: it needs no
+firmware image and is much faster to start (no spin-up or retry delays).
+
+## Card hardware (manual section 2)
+
+Z80H at 8 MHz (16 MHz oscillator divided by two). All I/O and ROM accesses
+get one wait state; RAM runs without.
+
+Memory map:
+
+| Z80 address | Contents |
+|---|---|
+| `0000`–`5FFF` | EPROM (24 KB of a possible 32 KB; size set by a DIP switch) |
+| `6000`–`7FFF` | RAM0, always present (common bank) |
+| `8000`–`FFFF` | RAM0 (BANK low) or RAM1 (BANK high); with 8 KB chips only the first 8 KB is used, and RAM0's 8 KB repeats at `E000`–`FFFF` |
+
+The Applix firmware keeps its variables from `6000` up (about 1.5 KB) and
+its stack from `7800` down; `7800`–`7FFF` is free for user code, and the
+interrupt mode 1 vector points at `7800`, which reset sets to a warm start.
+A jump table at `0100` starts with cold and warm boot.
+
+I/O map. The ZPAL decodes A7 to A5, so `80`–`FF` select nothing and each
+chip below has a 32-port block; a 74LS138 splits `00`–`1F` into 8-port
+blocks for the card's own registers:
+
+| Port | Name | Function |
+|---|---|---|
+| `00` | PORT | read only input port |
+| `08` | LATCH | write: drive select latch; read: drive status |
+| `10` | ZINTS / ZCLRINT | write (LSB 0): interrupt the 68000 (EIRQ1); read: clear the Z80's pending interrupt |
+| `18` | SDATA | read: byte from the 68000; write: byte to the 68000 |
+| `20`–`3F` | SCSIBASE | NCR5380 |
+| `40`–`5F` | FDCBASE | WD1772 |
+| `60`–`7F` | SCCBASE | Z8530 (two serial ports) |
+
+Input port (`00`): bit 0 SCOMMAND (the byte in the receive latch was written
+to the 68000's command address), bit 1 ZRXRDY (a byte from the 68000 is
+waiting), bit 2 ZTXRDY (the 68000 has read the last byte sent), bit 3
+diagnostic mode switch.
+
+Drive select latch (`08`, write): bit 7 MAP (unused by Applix firmware),
+bit 6 BANK, bit 5 side select, bit 4 motor on and the card's LED, bit 3
+drive select 1, bit 2 drive select 0, bit 1 /EJECT, bit 0 /INUSE. Reading
+`08` gives bit 1 /DISK CHANGE and bit 0 /READY of the selected drive.
+Greyham's firmware never reads the latch back; it keeps a copy, so /EJECT
+and /INUSE can be rewired as drive selects 2 and 3.
+
+68000 side (`$FFFFC1` to `$FFFFD1`, odd addresses):
+
+| Address | Access | Function |
+|---|---|---|
+| `$FFFFC1` | read / write | ZDATA: byte from / to the Z80 |
+| `$FFFFC3` | read | SCLRINT: clear the 68000's interrupt |
+| `$FFFFC3` | write | SINTZ (LSB 0): interrupt the Z80 |
+| `$FFFFC9` | read | bit 7 SRXRDY: a byte from the Z80 is waiting |
+| `$FFFFCB` | read | bit 7 STXRDY: the Z80 has taken the last byte |
+| `$FFFFCD` | read | bit 7 ZCOMMAND (command flag towards the 68000) |
+| `$FFFFD1` | write | SCOMMAND: as ZDATA, with the command flag set |
+
+The command flag is the 68000's A4, latched when it writes: `$FFFFD1` has A4
+set and `$FFFFC1` has it clear. ZTXRDY is the complement of SRXRDY and
+ZRXRDY the complement of STXRDY, so each direction is a single one-byte
+latch with a full flag. The emulator's command-level card already decodes
+these addresses (`SSDCC_LO` in `src/bus.c`).
+
+Interrupts: the 68000 can interrupt the Z80 (strapped to /INT or /NMI), and
+the Z80 can raise EIRQ1 on the 68000 (strapped to a 68000 level on the main
+board). 1616/OS uses neither. The SCSI chip's IRQ goes to the Z80's NMI on
+cards running odd-numbered SCSI ROMs (V2.1, V2.3); V2.0 and V2.2 poll.
+
+WD1772: its INTRQ is not connected; the firmware polls the status register,
+including DRQ for each data byte. So the FDC model needs no interrupt, but
+the Z80 must keep up with one byte every 32 µs at double density, which a
+cycle-counted Z80 and an FDC paced in Z80 cycles give for free.
+
+## Firmware that could run
+
+| Image | Where | Size | Notes |
+|---|---|---|---|
+| Applix V1.4 | `docs/programmables/SSDCC V1.4/SSDCC ROM V1.4.bin` (same as `rom/ssddromv.14a`) | 32 KB dump | floppy only |
+| Mark Harvey V2.2 | `docs/programmables/SSDCC V2.2/SSDCC ROM V2.2.bin`, `rom/ssdcromv.22`, `rom/1616ssdv.022` | 32 KB dumps | floppy and SCSI; all three say "Assembled 21-JUNE-1989" but differ (open item 3); the emulator reports `$22`, as V4.5a expects |
+| Greyham DC A.4e | sw07 `/hex/dca4e.hex` | 6,325 bytes at `0000`–`197D` | floppy only, with cache |
+| Greyham HD A.4e | sw07 `/hex/hda4e.hex` | 9,717 bytes at `0010`–`26D2` | floppy plus Mark Harvey's SCSI routines ("Assembled 29-OCT-1988") |
+| Greyham CMD A.4e | sw07 `/cmd/dca4e.cmd` | | TRSDOS load module; loaded into Z80 RAM after each reset by `recvcmd` through the bootstrap `dclim.cmd`; has no fastcopy or read ID |
+
+The Intel hex files decode without checksum errors. Greyham's versions
+report themselves as `$Ax` (`readver` prints the byte as two hex digits, so
+A.4 is `$A4`); 1616/OS treats anything from `$20` up as a SCSI-capable card.
+
+## Greyham's firmware
+
+Greyham rewrote the card's firmware in Z80 code in 1988–89; it is
+distributed as EPROM images and as a RAM-loaded version, free to copy and
+modify but not to sell (`doc/copyright.doc`). What it changes, from
+`doc/dc.doc` and `doc/changes.doc`:
+
+- **Disk cache.** All free RAM (8 KB to 64 KB, sized at start-up) is a block
+  cache with three levels per drive: none (default), read cache (write
+  through), and write cache (writes return 0 at once; the first write after
+  a disk change is written through to catch write protection). Eviction is
+  by use count over an 800-entry table, with dirty blocks kept longer.
+  Dirty blocks are written when the card has been idle about 1 s, before
+  the motors go off, on `sync` and on a level 0 reset. A reset of the 1616
+  loses whatever is still dirty.
+- **Per-drive characteristics** for nine logical units (0 to 8): step rate,
+  double stepping (40-track disks in 80-track drives), the latch bitmap that
+  selects the drive, sector size (128 to 1024), sectors per track, tracks,
+  sides, cache level and disk change method. Block numbers are mapped to
+  track, side and sector from these. Defaults: units 0 and 1 are the 1616/OS
+  floppies, 2 and 3 use /INUSE and /EJECT as drive selects 2 and 3, and 4 to
+  7 are MS-DOS drives 0 to 3.
+- **Disk change detection** by the drive's DISK CHANGE line, by RDY held
+  until the disk is removed, or by DISK CHANGE wired to RDY. Any method
+  needs a card modification so drives can be selected with the motor off
+  (IC19 pins 2 and 4). The card scans the drives while idle. 1616/OS's
+  `DCC_NEWDISK` is ignored because the card knows better.
+- **Retries**: seek errors twice after a restore, CRC errors four times,
+  record-not-found once after a restore (not on track 0, where the WD1772
+  already spends five revolutions).
+- **Error messages with numbers**: "Read CRC Error On Unit x, Track y,
+  Sector z", "No RDY Signal From Unit x" and so on, formatted by the Z80.
+  The codes themselves are declared unstable; only the text is meant to be
+  shown, which is how 1616/OS uses them.
+- **Formatting** in the background when write caching is on, a single-track
+  format (`$05`), and IBM-style index address marks where they fit.
+- **Fast copy** (`$18`): a whole-disk mirror copy between two drives,
+  reading each track in one revolution by learning its sector order.
+- Speed and drive tests: drive revolution timing (`$19`) and read sector ID
+  (`$15`).
+
+Commands (`doc/dc.doc`, "Interprocessor Communication"; hex):
+
+| Command | Bytes sent | Reply |
+|---|---|---|
+| `00` abort | | |
+| `01` / `02` block read / write | unit, block word (+ data) | as Applix, but the data length follows the unit's sector size |
+| `03` error message | code | string, 0 |
+| `04` format | unit, `$B5 $7E`, tracks, skew table (sectors x sides bytes) | error byte |
+| `05` format one track side | unit, `$B5 $7E`, track, side, IAM flag, skew table | error byte |
+| `07` / `08` / `09` | Z80 memory read, write, call | as Applix |
+| `0A` | | version (`$Ax`) |
+| `0B`, `0C` | 1616/OS version (ignored), step rate | |
+| `0D` | interrupt flag | EIRQ1 raised whenever an error byte is ready |
+| `12` / `13` / `14` | set / reset / read latch bits | |
+| `15` read sector ID | unit, track, side | error byte, sector |
+| `16` / `17` | set / show drive characteristics (9 bytes) | error byte (+ 9 bytes) |
+| `18` fast copy | source, destination | error byte |
+| `19` drive timing | unit | error byte, 16-bit count |
+| `1A` sync | unit (`FF` = all) | error byte |
+| `1B` / `1C` | SCSI block read / write (HD version) | as `01` / `02`, unit = partition |
+| `40`–`43` | new disk (ignored), reset levels 0 to 2 | |
+
+Commands `16` to `1A` were renumbered in A.4a to avoid the SCSI ROMs'
+numbers. `12` still collides with `DCC_DIRREAD` (18) in Mark Harvey's later
+headers.
+
+Consequences for the 1616:
+
+- With the HD version, hard disk partitions are reached only through
+  `1B`/`1C`, with the partition as the unit. Units 2 and 3 of `01`/`02` are
+  floppies. The ROM's `/h0` and `/h1` drivers (which use `01`/`02` units 2
+  and 3) therefore do not work; Greyham's `mrd/hddvr.c` replaces them and
+  installs one `/hN` per partition, sizing each bitmap buffer from the root
+  block instead of using the ROM's fixed buffers (D5 does not apply).
+  Booting from a hard disk still needs a floppy for the level 0 reset.
+- The ROM still sees a version from `$20` up and installs `/h0` and `/h1`;
+  their units select drives that are not there, which is the long pause
+  after the version number on a level 0 reset that `dc.doc` warns about.
+- `hdconfig` must be the copy linked with Greyham's library: the January
+  1989 `hdconfig` reads the partition table as `1B` unit 16, block 0.
+
+## The emulator today
+
+`src/ssdcc.c` implements block read and write, error message, flush, ROM
+version (`$22`), step rate, new disk and the reset levels. Format, Z80
+memory access and call, sector access, the SCSI commands and the Z80 serial
+port are ignored (logged with `--log-io`). Error codes are the emulator's
+own; the texts are the V2.2 ROM's, with the drive number filled in. Disk
+changes come through the control socket (`docs/emulator-design.md`,
+"SSDCC disk controller").
+
+## Proposed: Z80 level
+
+Phases, each testable on its own:
+
+1. **Z80 and card glue.** A vendored Z80 core (permissive licence, cycle
+   counted), EPROM, RAM0 and RAM1 with BANK, the latch, input port and the
+   two handshake latches with the command flag, run in step with the 68000
+   (8 MHz Z80 against the 68000's 7.5 or 15 MHz). Test: Greyham's DC
+   firmware or the V2.2 ROM answers `0A` with its version and `07`/`08`
+   round-trip Z80 memory. A `--ssdcc-rom FILE` option selects the firmware;
+   without it the command level stays.
+2. **WD1772 at sector level.** Type I (restore, seek, step), type II (read
+   and write sector, with DRQ polling, lost data and record not found),
+   type III read address; write track for formatting, parsing the track
+   bytes into sector IDs. Disks stay flat block images; the drive model maps
+   track, side and sector to a block (open item 2). Index pulses and
+   rotation timed in Z80 cycles, so the firmware's speed tests and
+   timeouts see a 300 RPM drive. /READY, /DISK CHANGE and write protect come
+   from the drive model and the control socket. Test: the V2.2 ROM and
+   Greyham's DC boot A01 from `/f0`; `blockdev` formats a blank image.
+3. **NCR5380 on the card and SCSI disks.** The same chip model as the memory
+   board's (phase 3 of `docs/emulator-design.md`), with whole-drive images
+   (`--scsi ID=FILE`, `docs/ssdcc-hard-disk.md`). Test: `hdconfig` reads
+   capacity and writes the table; `/h0` boots with the V2.2 ROM.
+4. **Z8530 on the card**, if wanted: the existing SCC model at a second
+   address, with its channels on host ports.
+
+Rough size: 40 to 70 credits for phases 1 to 3, most of it in the WD1772
+(timing and the format path) and in finding why firmware stalls without a
+disassembly. Phase 1 alone is about 8 to 12.
+
+## Open items
+
+1. NCR5380 register mapping on the Z80 side: which address lines select its
+   eight registers within `20`–`3F`, and whether the upper ports give DMA
+   access. Needs the schematic or the diagnostic listing.
+2. How the firmware maps a block number to track, side and sector: Greyham
+   gives the track as block / (sectors per track x sides) but not the side
+   order within a cylinder. The library's images are in block order, so
+   this decides how the FDC model finds a sector. Needs a disassembly or a
+   real disk read on a PC.
+3. The three V2.2 dumps differ (`rom/ssdcromv.22` and the
+   `docs/programmables` copy in 5,231 bytes) although all carry the same
+   assembly date. One may be V2.3 (the NMI build) or a bad read. Running
+   each at the Z80 level, or comparing them by disassembly, would tell.
+   Greyham's images are free to copy; the Applix ROMs' terms are unknown.
+4. What the SCC on the card is wired to (clock, which signals reach the
+   connector). Only needed for phase 4.
+5. How the card's diagnostic mode (input port bit 3) is entered, and whether
+   any test needs it.
