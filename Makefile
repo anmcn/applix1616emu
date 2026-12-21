@@ -27,8 +27,23 @@ all: $(BUILD)/emu1616
 # The CRT simulation does per-pixel float work on every changed frame; -O3 makes it about 30% faster.
 $(BUILD)/crt.o: CFLAGS += -O3
 
-$(BUILD)/emu1616: $(OBJS) $(MUSOBJS)
+$(BUILD)/emu1616: $(OBJS) $(MUSOBJS) $(BUILD)/romdata.o
 	$(CC) -o $@ $^ $(SDL_LIBS) -lm
+
+# The built-in ROM: 1616/OS V4.7x (builtin-rom/README.md), as C arrays made by
+# tools/bin2c.
+BUILTIN_ROM := builtin-rom/1616_U25H.rom builtin-rom/1616_U26L.rom
+
+$(BUILD)/bin2c: tools/bin2c.c | $(BUILD)
+	$(CC) -O2 -o $@ $<
+
+$(BUILD)/romdata.c: $(BUILD)/bin2c $(BUILTIN_ROM)
+	$(BUILD)/bin2c builtin_rom_h builtin-rom/1616_U25H.rom > $@.tmp
+	$(BUILD)/bin2c builtin_rom_l builtin-rom/1616_U26L.rom >> $@.tmp
+	mv $@.tmp $@
+
+$(BUILD)/romdata.o: $(BUILD)/romdata.c
+	$(CC) -c -o $@ $<
 
 $(BUILD)/%.o: src/%.c src/emu.h Makefile | $(BUILD)
 	$(CC) $(CFLAGS) $(MUSFLAGS) -c -o $@ $<
@@ -57,7 +72,12 @@ $(BUILD):
 clean:
 	rm -rf $(BUILD)
 
+# The suite on the built-in V4.7x, then on V4.5a (the reference its screens were
+# recorded with) if its ROM halves are in rom/ (not distributed).
 test: all
 	tests/run.sh
+	@if [ -f rom/1616_U25H.rom ] && [ -f rom/1616_U26L.rom ]; then \
+		tests/run.sh --rom-h rom/1616_U25H.rom --rom-l rom/1616_U26L.rom; \
+	else echo "skip V4.5a reference run (rom/1616_U25H.rom, rom/1616_U26L.rom not present)"; fi
 
 .PHONY: all clean test

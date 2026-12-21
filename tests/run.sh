@@ -1,12 +1,13 @@
 #!/bin/sh
 # Smoke tests: boot the ROM headless and check the display and the serial console.
 # Usage: tests/run.sh [--update] [--rom-h FILE --rom-l FILE]
-#   --update   rewrite the golden screen hashes (built-in ROM only)
-#   --rom-h, --rom-l   run every test on another ROM (for example a rebuilt
-#              V4.7x). Screens are then compared below the banner only,
-#              with the hashes recorded from the built-in V4.5a ROM, and the
-#              test of the emulator's V4.5a enterproc patch is skipped when
-#              the patch does not apply.
+#   With no ROM given, the tests run on the built-in 1616/OS V4.7x.
+#   --rom-h, --rom-l   run them on that ROM instead.
+#   The screens were recorded with 1616/OS V4.5a, the reference (not
+#   distributed; tests/rom-v4.5a.sha256 identifies it). On the reference the
+#   whole screen must match and --update may rewrite the hashes; on any
+#   other ROM the screen below the banner must match the reference's. The
+#   test of the emulator's V4.5a enterproc patch runs on the reference only.
 set -e
 UPDATE=0 ROM_H= ROM_L=
 while [ $# -gt 0 ]; do
@@ -21,9 +22,12 @@ done
 if { [ -n "$ROM_H" ] && [ -z "$ROM_L" ]; } || { [ -z "$ROM_H" ] && [ -n "$ROM_L" ]; }; then
     echo "tests/run.sh: give both --rom-h and --rom-l" >&2; exit 2
 fi
-[ "$UPDATE" = 0 ] || [ -z "$ROM_H" ] ||
-    { echo "tests/run.sh: --update records the built-in ROM's screens only" >&2; exit 2; }
 cd "$(dirname "$0")/.."
+REFERENCE=0
+[ -z "$ROM_H" ] || [ "$(cat "$ROM_H" "$ROM_L" | sha256sum | cut -d' ' -f1)" != "$(cat tests/rom-v4.5a.sha256)" ] ||
+    REFERENCE=1
+[ "$UPDATE" = 0 ] || [ "$REFERENCE" = 1 ] ||
+    { echo "tests/run.sh: --update records the reference V4.5a ROM's screens only" >&2; exit 2; }
 EMU=build/emu1616
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
@@ -33,14 +37,16 @@ if [ -n "$ROM_H" ]; then
     printf '#!/bin/sh\nexec "%s" --rom-h "%s" --rom-l "%s" "$@"\n' "$(pwd)/build/emu1616" "$ROM_H" "$ROM_L" > "$T/emu"
     chmod +x "$T/emu"
     EMU=$T/emu
-    echo "ROM: $ROM_H, $ROM_L"
+    echo "ROM: $ROM_H, $ROM_L$([ "$REFERENCE" = 1 ] && echo " (reference V4.5a)")"
+else
+    echo "ROM: built-in V4.7x"
 fi
-# Check a screen dump: with the built-in ROM the whole screen against
-# tests/NAME.sha256, and with any ROM the rows from FROM_ROW down against
-# tests/NAME.below.sha256 (both recorded with the built-in V4.5a ROM).
+# Check a screen dump: on the reference ROM the whole screen against
+# tests/NAME.sha256, and on any ROM the rows from FROM_ROW down against
+# tests/NAME.below.sha256 (both recorded with the reference).
 check_screen() {    # NAME FILE.ppm FROM_ROW LABEL
     below=$(python3 tests/screen_hash.py "$2" "$3")
-    if [ -z "$ROM_H" ]; then
+    if [ "$REFERENCE" = 1 ]; then
         got=$(sha256sum "$2" | cut -d' ' -f1)
         if [ "$UPDATE" = 1 ]; then echo "$got" > "tests/$1.sha256"; echo "$below" > "tests/$1.below.sha256"; fi
         want=$(cat "tests/$1.sha256")
@@ -85,9 +91,8 @@ timeout 120 $EMU --headless --cpu 68010 --seconds 40 --keys-at 8 --keys "$SEQ" >
 [ "$rc" -eq 0 ] || { echo "FAIL 68010 with enterproc fix: exit status $rc"; exit 1; }
 echo "ok   68010 context switches with the enterproc fix"
 rc=0
-timeout 120 $EMU --headless --cpu 68010 --seconds 1 2>"$T/ep.txt" >/dev/null || true
-if grep -q "enterproc: ROM code not recognised" "$T/ep.txt"; then
-    echo "skip 68010 unpatched halt (this ROM's enterproc is not the one the emulator patches)"
+if [ "$REFERENCE" = 0 ]; then
+    echo "skip 68010 unpatched halt (the emulator's enterproc patch is for V4.5a)"
 else
     timeout 120 $EMU --headless --cpu 68010 --no-enterproc-fix --seconds 40 --keys-at 8 --keys "$SEQ" >/dev/null 2>&1 || rc=$?
     [ "$rc" -eq 3 ] || { echo "FAIL 68010 unpatched: expected the double fault halt (3), got $rc"; exit 1; }

@@ -1,9 +1,9 @@
 # Applix 1616 emulator
 
 An emulator for the Applix 1616, a 68000-based kit computer designed in
-Australia in the mid-1980s. It runs the real 1616/OS ROM (tested with V4.5a) and
-boots to the shell, and with the SSDCC disk co-processor card it runs software
-from floppy and SCSI hard disk images.
+Australia in the mid-1980s. It has 1616/OS V4.7x built in and also runs the
+original ROMs (tested with V4.5a). It boots to the shell, and with the SSDCC
+disk co-processor card it runs software from floppy and SCSI hard disk images.
 
 It is written in C, uses the [Musashi](https://github.com/kstenerud/Musashi)
 68000 core and SDL2, and ignores the MMU.
@@ -30,11 +30,15 @@ Not yet done: the SSDCC's own Z80, and booting straight from the memory board's
 SCSI (ROM V4.5a needs its driver loaded from another disk first). See the open
 items in [docs/emulator-design.md](docs/emulator-design.md).
 
-## You need a ROM
+## ROM
 
-No Applix ROMs, software or disk images are included. Supply your own 1616/OS
-ROM as two halves, by default `rom/1616_U25H.rom` and `rom/1616_U26L.rom`, or
-point to them with `--rom-h` and `--rom-l`.
+The emulator has a ROM built in: 1616/OS V4.7x, rebuilt from the V4.7a
+source Andrew Morton published, with fixes (see
+[builtin-rom/README.md](builtin-rom/README.md)). Andrew Morton agreed to it
+being included. To run another ROM, such as the 1991 V4.5a, give its two
+halves with `--rom-h` (U25, even addresses) and `--rom-l` (U26, odd).
+
+No Applix software or disk images are included.
 
 ## Building
 
@@ -44,11 +48,12 @@ You need a C compiler, `make`, `pkg-config` and the SDL2 development package
     make
     ./build/emu1616
 
-`make test` runs the smoke tests. They need the ROM; the disk tests are skipped
-when the disk collection under `software/` is not present.
-`tests/run.sh --rom-h FILE --rom-l FILE` runs them on another ROM, such as a
-rebuilt one: screens are then compared below the start-up banner with the
-built-in ROM's, so the other ROM must behave the same.
+`make test` runs the smoke tests on the built-in ROM, and again on V4.5a if
+its halves are in `rom/1616_U25H.rom` and `rom/1616_U26L.rom`. The screens
+were recorded with V4.5a, the reference: other ROMs must match it below the
+start-up banner. `tests/run.sh --rom-h FILE --rom-l FILE` runs the suite on
+any ROM. The disk tests are skipped when the disk collection under
+`software/` is not present.
 
 ## Running
 

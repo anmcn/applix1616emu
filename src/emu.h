@@ -34,6 +34,7 @@ int smartwatch_access(u32 addr);       /* a ROM read cycle on U26L: -1, or the b
 /* ---- bus.c ---- */
 void bus_init(int expansion_mb);
 bool bus_load_rom(const char *high_path, const char *low_path);
+void bus_load_rom_data(const u8 *high, const u8 *low); /* two 64 KB halves */
 void bus_reset(void);
 int bus_patch_enterproc(void); /* 68010 scheduler frame fix; see docs/68010-scheduler-frame.md */
 bool bus_halted(void);      /* double bus fault: the CPU has halted until reset */

@@ -5,8 +5,9 @@ Phases 3 and 4 are not started.
 
 ## Goal
 
-A faithful emulator of the Applix 1616 that boots 1616/OS from the ROM pair in
-`rom/`, runs its software, and ultimately boots from SCSI disk images through
+A faithful emulator of the Applix 1616 that boots 1616/OS (the built-in
+V4.7x, `builtin-rom/`, or any ROM pair given with `--rom-h` and `--rom-l`),
+runs its software, and ultimately boots from SCSI disk images through
 the memory-mapped NCR5380 on the RAM expansion board.
 
 Decisions so far:

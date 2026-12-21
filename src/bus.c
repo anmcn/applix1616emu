@@ -34,17 +34,21 @@ void bus_init(int expansion_mb)
     memset(onboard, 0, sizeof onboard);
 }
 
+void bus_load_rom_data(const u8 *h, const u8 *l)
+{
+    for (u32 i = 0; i < ROM_SIZE / 2; i++) {
+        rom[2 * i] = h[i];     /* U25H: even addresses (D8-D15) */
+        rom[2 * i + 1] = l[i]; /* U26L: odd addresses (D0-D7) */
+    }
+}
+
 bool bus_load_rom(const char *high_path, const char *low_path)
 {
     u8 *h = malloc(ROM_SIZE / 2), *l = malloc(ROM_SIZE / 2);
     FILE *fh = fopen(high_path, "rb"), *fl = fopen(low_path, "rb");
     bool ok = h && l && fh && fl && fread(h, 1, ROM_SIZE / 2, fh) == ROM_SIZE / 2 &&
               fread(l, 1, ROM_SIZE / 2, fl) == ROM_SIZE / 2;
-    if (ok)
-        for (u32 i = 0; i < ROM_SIZE / 2; i++) {
-            rom[2 * i] = h[i];     /* U25H: even addresses (D8-D15) */
-            rom[2 * i + 1] = l[i]; /* U26L: odd addresses (D0-D7) */
-        }
+    if (ok) bus_load_rom_data(h, l);
     if (fh) fclose(fh);
     if (fl) fclose(fl);
     free(h);

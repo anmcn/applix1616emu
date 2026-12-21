@@ -183,7 +183,7 @@ static void usage(const char *a0)
 {
     fprintf(stderr,
             "usage: %s [options]\n"
-            "  --rom-h FILE --rom-l FILE   ROM halves (default rom/1616_U25H.rom, rom/1616_U26L.rom)\n"
+            "  --rom-h FILE --rom-l FILE   ROM halves to run instead of the built-in 1616/OS V4.7x\n"
             "  --cpu 68000|68010           processor (68000 = 7.5 MHz, 68010 = 15 MHz)\n"
             "  --no-enterproc-fix          run the ROM's scheduler code unpatched on a 68010\n"
             "                              (see docs/68010-scheduler-frame.md)\n"
@@ -234,7 +234,7 @@ static void usage(const char *a0)
 
 int main(int argc, char **argv)
 {
-    const char *roh = "rom/1616_U25H.rom", *rol = "rom/1616_U26L.rom";
+    const char *roh = NULL, *rol = NULL; /* NULL: the built-in ROM */
     const char *sa = "null", *sb = "null", *dump = NULL;
     int expmb = 4; /* the memory board fully fitted */
     u64 limit = 0;
@@ -353,7 +353,20 @@ int main(int argc, char **argv)
     bus_init(expmb);
     exp_megs = expmb;
     bus_set_dip(dip);
-    if (!bus_load_rom(roh, rol)) {
+    if (!roh != !rol) { fprintf(stderr, "give both --rom-h and --rom-l\n"); return 2; }
+    if (!roh) {
+        /* The built-in 1616/OS V4.7x (builtin-rom/README.md), which builds its own
+         * 68010 scheduler frame, so the V4.5a enterproc patch is not tried. */
+        extern const unsigned char builtin_rom_h[], builtin_rom_l[];
+        extern const unsigned int builtin_rom_h_len, builtin_rom_l_len;
+        if (builtin_rom_h_len != 0x10000 || builtin_rom_l_len != 0x10000) {
+            fprintf(stderr, "built-in ROM: halves are %u and %u bytes, not 65536\n", builtin_rom_h_len,
+                    builtin_rom_l_len);
+            return 1;
+        }
+        bus_load_rom_data(builtin_rom_h, builtin_rom_l);
+        if (ep_fix < 0) ep_fix = 0;
+    } else if (!bus_load_rom(roh, rol)) {
         fprintf(stderr, "cannot load ROMs %s %s\n", roh, rol);
         return 1;
     }
