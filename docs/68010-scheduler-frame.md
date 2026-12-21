@@ -133,6 +133,9 @@ at `$06F16C` on the 68010, the same as on a 68000.
 - `--no-enterproc-fix` runs the ROM unpatched (used by the tests to check
   that the failure still halts cleanly). `--enterproc-fix` applies the patch
   on a 68000 too, where it is harmless.
+- The V4.7x ROM rebuilt from the published V4.7a source has the same
+  correction in its `enterproc` source, used only on a 68010. The emulator
+  does not recognise that code and leaves it unpatched, as intended.
 
 ## Open items
 
