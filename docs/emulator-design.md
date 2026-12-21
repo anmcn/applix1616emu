@@ -144,7 +144,8 @@ not emulated.
 
 ### CRT look
 
-`--crt` (or Ctrl+Shift+F12 in the window) draws the display as a 15 kHz
+`--crt` (or Ctrl+Shift+F12 in the window, which cycles off, soft, sharp)
+draws the display as a 15 kHz
 monitor shows it, in `src/crt.c`. Each scan line is a horizontal beam with a
 Gaussian profile whose width grows with brightness (sigma 0.16 of the line
 spacing at black, 0.28 at full brightness), so the gaps between lines show in
@@ -162,7 +163,13 @@ on one core; black pixels are skipped, and an unchanged frame is detected
 and costs nothing. The emulation itself uses about 1% of a core, so this
 fits in a frame time. The beam has a fixed size on the screen, so in units
 of scan lines it widens with the line count: 512-line modes merge their
-lines instead of showing gaps, as on a real tube. With `--crt`,
+lines instead of showing gaps, as on a real tube.
+
+There are two blur levels. Soft (the default) is as above. Sharp
+(`--crt-blur sharp`) blurs along the line with sigma 0.4 instead of 0.75
+output columns and keeps only 40% of the spot's growth with the line count,
+so MGR's one-pixel detail and dither patterns survive; in the 200-line modes
+the scan lines are unchanged. With `--crt`,
 `--dump-fb`, `--dump-fb-at` and F12 write the simulated 1280 x 960 picture;
 without it they write the exact frame, which is what the tests compare.
 
@@ -323,8 +330,8 @@ Built and tested (`make test`):
 - Phase 2: SDL window (4:3, border colour from the video latch), XT keyboard
   through the VIA shift register, F11 warm reset (the reset button),
   Ctrl+Shift+F11 power cycle (level 0 start), F12 screenshot. `--headless`
-  runs without a window. `--crt` (Ctrl+Shift+F12 toggles it) adds scan lines
-  and beam blur.
+  runs without a window. `--crt` adds scan lines and beam blur, at two levels
+  (`--crt-blur soft|sharp`; Ctrl+Shift+F12 cycles off, soft, sharp).
 
 Findings that differ from, or are missing in, the hardware manual:
 

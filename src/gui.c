@@ -93,7 +93,12 @@ static void key_event(const SDL_KeyboardEvent *k)
         }
         if (k->keysym.scancode == SDL_SCANCODE_F12) {
             if ((k->keysym.mod & KMOD_CTRL) && (k->keysym.mod & KMOD_SHIFT)) {
-                if (crt_tex && crt_px) g_crt = !g_crt; /* toggle the CRT look */
+                /* cycle the CRT look: off, soft, sharp, off */
+                if (crt_tex && crt_px) {
+                    if (!g_crt) g_crt = true, g_crt_blur = 0;
+                    else if (g_crt_blur == 0) g_crt_blur = 1;
+                    else g_crt = false;
+                }
                 crt_shown = false;
             } else
                 want_shot = true;

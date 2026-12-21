@@ -21,6 +21,7 @@ extern u32 g_line_cycles; /* CPU cycles per 15625 Hz scan line */
 u64 emu_now(void);           /* CPU cycles since power on */
 extern bool g_log_io;
 extern bool g_crt; /* --crt: show (and dump) the display through the CRT simulation */
+extern int g_crt_blur; /* CRT blur level: 0 soft (default), 1 sharp (--crt-blur, Ctrl+Shift+F12) */
 void emu_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void irq_update(void);
 

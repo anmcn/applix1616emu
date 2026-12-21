@@ -26,7 +26,12 @@ enum {
 
 /* Tuning, in source scan lines of the 200-line mode (vertical) and output columns (horizontal). */
 static const float BEAM_DIM = 0.16f, BEAM_BRIGHT = 0.28f; /* beam sigma at black and at full brightness */
-static const float BEAM_H = 0.75f;                        /* horizontal blur sigma, in output columns */
+/* Horizontal blur sigma in output columns, and how much of the growth of the spot (in lines) with the
+ * line count is kept, for each blur level: soft (the default) and sharp, which keeps MGR's one-pixel
+ * detail. */
+static const float BEAM_H[2] = {0.75f, 0.4f};
+static const float GROW[2] = {1.0f, 0.4f};
+static int built_level = -1; /* blur level the tables are for */
 static const float GAMMA = 2.2f;
 
 static float lin[256];  /* sRGB byte to linear */
@@ -59,7 +64,8 @@ static void init_tables(void)
  * grows with the line count. */
 static void init_vertical(int sh)
 {
-    float k = (float)sh / REF_LINES;
+    float k = 1.0f + ((float)sh / REF_LINES - 1.0f) * GROW[g_crt_blur & 1];
+    if (k < 0.1f) k = 0.1f;
     float smax = BEAM_BRIGHT * k;
     reach = (int)ceilf(3.0f * smax);
     if (reach < 1) reach = 1;
@@ -85,7 +91,7 @@ static float gauss_area(float a, float b, float s)
 static void init_horizontal(int sw)
 {
     float scale = (float)sw / CRT_W;
-    float s = BEAM_H * scale; /* sigma in source pixels */
+    float s = BEAM_H[g_crt_blur & 1] * scale; /* sigma in source pixels */
     taps = 2 * (int)ceilf(3.0f * s + 0.5f) + 1;
     if (taps < 5) taps = 5;
     if (taps > MAXTAPS) taps = MAXTAPS;
@@ -114,6 +120,11 @@ static inline u8 to_srgb(float v)
 bool crt_render(const u32 *src, int stride, int w, int h, u32 border, u32 *out, bool force)
 {
     if (!ready) init_tables();
+    if (g_crt_blur != built_level) { /* a new blur level: rebuild the tables and redraw */
+        built_level = g_crt_blur;
+        hx_for = vw_for = -1;
+        force = true;
+    }
     if (w <= 0 || h <= 0) return false;
     /* Skip the work when nothing has changed since the last frame. */
     if (!force && last_src && w == last_w && h == last_h && border == last_border) {

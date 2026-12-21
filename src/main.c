@@ -13,6 +13,7 @@
 
 bool g_log_io;
 bool g_crt;
+int g_crt_blur;
 u32 g_cpu_hz = 7500000u;
 u32 g_line_cycles = 480u;
 static int g_cpu_type = M68K_CPU_TYPE_68000;
@@ -196,7 +197,8 @@ static void usage(const char *a0)
             "  --cycles N | --seconds S    stop after N CPU cycles / S emulated seconds\n"
             "  --headless                  no window (default: SDL window, paced to real time)\n"
             "  --crt                       CRT look: scan lines and beam blur (window and screen dumps;\n"
-            "                              Ctrl+Shift+F12 toggles it in the window)\n"
+            "                              Ctrl+Shift+F12 cycles off, soft, sharp in the window)\n"
+            "  --crt-blur soft|sharp       CRT blur level (implies --crt; soft is the default)\n"
             "  --wav FILE                  write the sound output to a WAV file (mono, 48 kHz)\n"
             "  --no-audio                  no sound device in window mode\n"
             "  --realtime                  pace to 7.5 MHz even when headless\n"
@@ -269,6 +271,12 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--realtime")) realtime = true;
         else if (!strcmp(a, "--headless")) headless = true;
         else if (!strcmp(a, "--crt")) g_crt = true;
+        else if (OPT("--crt-blur")) {
+            if (!strcmp(n, "soft")) g_crt_blur = 0;
+            else if (!strcmp(n, "sharp")) g_crt_blur = 1;
+            else { fprintf(stderr, "--crt-blur: soft or sharp\n"); return 2; }
+            g_crt = true;
+        }
         else if (!strcmp(a, "--no-audio")) mute = true;
         else if (!strcmp(a, "--enterproc-fix")) ep_fix = 1;
         else if (!strcmp(a, "--no-enterproc-fix")) ep_fix = 0;
