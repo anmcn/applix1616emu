@@ -1,11 +1,55 @@
 #!/bin/sh
 # Smoke tests: boot the ROM headless and check the display and the serial console.
-# Usage: tests/run.sh [--update]   (--update rewrites the golden screen hash)
+# Usage: tests/run.sh [--update] [--rom-h FILE --rom-l FILE]
+#   --update   rewrite the golden screen hashes (built-in ROM only)
+#   --rom-h, --rom-l   run every test on another ROM (for example a rebuilt
+#              V4.7x). Screens are then compared below the banner only,
+#              with the hashes recorded from the built-in V4.5a ROM, and the
+#              test of the emulator's V4.5a enterproc patch is skipped when
+#              the patch does not apply.
 set -e
+UPDATE=0 ROM_H= ROM_L=
+while [ $# -gt 0 ]; do
+    case $1 in
+    --update) UPDATE=1 ;;
+    --rom-h) ROM_H=$(realpath "$2"); shift ;;
+    --rom-l) ROM_L=$(realpath "$2"); shift ;;
+    *) echo "usage: tests/run.sh [--update] [--rom-h FILE --rom-l FILE]" >&2; exit 2 ;;
+    esac
+    shift
+done
+if { [ -n "$ROM_H" ] && [ -z "$ROM_L" ]; } || { [ -z "$ROM_H" ] && [ -n "$ROM_L" ]; }; then
+    echo "tests/run.sh: give both --rom-h and --rom-l" >&2; exit 2
+fi
+[ "$UPDATE" = 0 ] || [ -z "$ROM_H" ] ||
+    { echo "tests/run.sh: --update records the built-in ROM's screens only" >&2; exit 2; }
 cd "$(dirname "$0")/.."
 EMU=build/emu1616
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+if [ -n "$ROM_H" ]; then
+    # A wrapper, so that tests which take the emulator as one program (the
+    # mouse test) use the same ROM.
+    printf '#!/bin/sh\nexec "%s" --rom-h "%s" --rom-l "%s" "$@"\n' "$(pwd)/build/emu1616" "$ROM_H" "$ROM_L" > "$T/emu"
+    chmod +x "$T/emu"
+    EMU=$T/emu
+    echo "ROM: $ROM_H, $ROM_L"
+fi
+# Check a screen dump: with the built-in ROM the whole screen against
+# tests/NAME.sha256, and with any ROM the rows from FROM_ROW down against
+# tests/NAME.below.sha256 (both recorded with the built-in V4.5a ROM).
+check_screen() {    # NAME FILE.ppm FROM_ROW LABEL
+    below=$(python3 tests/screen_hash.py "$2" "$3")
+    if [ -z "$ROM_H" ]; then
+        got=$(sha256sum "$2" | cut -d' ' -f1)
+        if [ "$UPDATE" = 1 ]; then echo "$got" > "tests/$1.sha256"; echo "$below" > "tests/$1.below.sha256"; fi
+        want=$(cat "tests/$1.sha256")
+        [ "$got" = "$want" ] || { echo "FAIL $4: screen hash $got, expected $want"; exit 1; }
+    fi
+    want=$(cat "tests/$1.below.sha256")
+    [ "$below" = "$want" ] ||
+        { echo "FAIL $4: screen hash from row $3 down $below, expected $want (as V4.5a)"; exit 1; }
+}
 # The disk collection (not in the repository): $APPLIX_SOFTWARE, else software/
 # here or beside the repository. Tests that need it are skipped without it.
 SW=${APPLIX_SOFTWARE:-software}
@@ -13,18 +57,14 @@ SW=${APPLIX_SOFTWARE:-software}
 
 # 1. Video console: boot, type "help", compare the screen with the golden hash.
 timeout 120 $EMU --headless --seconds 14 --keys-at 8 --keys 'help\n' --dump-fb "$T/help.ppm" 2>/dev/null
-got=$(sha256sum "$T/help.ppm" | cut -d' ' -f1)
-if [ "$1" = "--update" ]; then echo "$got" > tests/help.sha256; echo "updated"; fi
-want=$(cat tests/help.sha256)
-[ "$got" = "$want" ] || { echo "FAIL video: screen hash $got, expected $want"; exit 1; }
+# Row 72 is the first row below the nine-line start-up banner.
+check_screen help "$T/help.ppm" 72 video
+[ "$UPDATE" = 0 ] || echo "updated"
 echo "ok   video console (boot, keyboard, help)"
 
 # 1b. 15 MHz 68010: the OS must detect both the processor and the speed.
 timeout 120 $EMU --headless --cpu 68010 --seconds 14 --keys-at 8 --keys 'help\n' --dump-fb "$T/help10.ppm" 2>/dev/null
-got=$(sha256sum "$T/help10.ppm" | cut -d' ' -f1)
-if [ "$1" = "--update" ]; then echo "$got" > tests/help10.sha256; fi
-want=$(cat tests/help10.sha256)
-[ "$got" = "$want" ] || { echo "FAIL 68010: screen hash $got, expected $want"; exit 1; }
+check_screen help10 "$T/help10.ppm" 72 68010
 echo "ok   15 MHz 68010 boot (CPU and speed detected)"
 
 # 1c. Sound: the start-up beep reaches the audio output with the right pitch.
@@ -45,9 +85,21 @@ timeout 120 $EMU --headless --cpu 68010 --seconds 40 --keys-at 8 --keys "$SEQ" >
 [ "$rc" -eq 0 ] || { echo "FAIL 68010 with enterproc fix: exit status $rc"; exit 1; }
 echo "ok   68010 context switches with the enterproc fix"
 rc=0
-timeout 120 $EMU --headless --cpu 68010 --no-enterproc-fix --seconds 40 --keys-at 8 --keys "$SEQ" >/dev/null 2>&1 || rc=$?
-[ "$rc" -eq 3 ] || { echo "FAIL 68010 unpatched: expected the double fault halt (3), got $rc"; exit 1; }
-echo "ok   68010 unpatched ROM still halts cleanly on the double bus fault"
+timeout 120 $EMU --headless --cpu 68010 --seconds 1 2>"$T/ep.txt" >/dev/null || true
+if grep -q "enterproc: ROM code not recognised" "$T/ep.txt"; then
+    echo "skip 68010 unpatched halt (this ROM's enterproc is not the one the emulator patches)"
+else
+    timeout 120 $EMU --headless --cpu 68010 --no-enterproc-fix --seconds 40 --keys-at 8 --keys "$SEQ" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 3 ] || { echo "FAIL 68010 unpatched: expected the double fault halt (3), got $rc"; exit 1; }
+    echo "ok   68010 unpatched ROM still halts cleanly on the double bus fault"
+fi
+
+# 1e. Reset button (--reset-at): a warm reset a few seconds after boot must be
+# a level 2 reset, which prints one banner line (with the time) and a prompt.
+# Compared from row 8, below that line.
+timeout 120 $EMU --headless --seconds 16 --reset-at 8 --dump-fb "$T/reset.ppm" 2>/dev/null
+check_screen reset "$T/reset.ppm" 8 "warm reset"
+echo "ok   warm reset is a level 2 reset"
 
 # 2. Serial console: switch 2 open sends the console to SCC channel A.
 timeout 120 $EMU --headless --dip f0 --serial-a "file:$T/a.txt" --seconds 6 2>/dev/null
@@ -81,7 +133,7 @@ if [ -f "$ZIP" ] && command -v unzip >/dev/null; then
     timeout 200 $EMU --headless --ram-exp 1 --fd0 "$IMG" --seconds 45 --keys-at 35 --keys 'dir\n' \
         --dump-fb "$T/fdir.ppm" 2>/dev/null
     got=$(sha256sum "$T/fdir.ppm" | cut -d' ' -f1)
-    if [ "$1" = "--update" ]; then echo "$got" > tests/fdir.sha256; fi
+    if [ "$UPDATE" = 1 ]; then echo "$got" > tests/fdir.sha256; fi
     want=$(cat tests/fdir.sha256)
     [ "$got" = "$want" ] || { echo "FAIL floppy boot: screen hash $got, expected $want"; exit 1; }
     echo "ok   SSDCC floppy boot from /f0 and directory listing"
@@ -91,6 +143,12 @@ if [ -f "$ZIP" ] && command -v unzip >/dev/null; then
     n=$(grep -c "Regards" "$T/rw.raw" || true)
     [ "$n" -eq 2 ] || { echo "FAIL floppy write: copied text found $n times, expected 2"; exit 1; }
     echo "ok   SSDCC floppy write ($(grep 'block writes' "$T/fw.txt" | sed 's/ssdcc: //'))"
+    # Shell wildcards (glob_match): *, ?, ranges, ~ sets, escapes, no match.
+    K='echo *.shell* ?????.* [a-m]* \necho *[~a-r]* s[~i]* *.x?el\necho READ.ME [r]ead.m\\e bin/* *.zzz\n'
+    timeout 200 $EMU --headless --ram-exp 1 --fd0 "$IMG" --seconds 50 --keys-at 35 --keys "$K" \
+        --dump-fb "$T/wild.ppm" 2>/dev/null
+    check_screen wild "$T/wild.ppm" 0 "wildcards"
+    echo "ok   shell wildcard expansion on /f0"
 else
     echo "skip SSDCC floppy tests ($ZIP not present)"
 fi
@@ -177,4 +235,19 @@ if [ -f "$A86" ] && [ -f "$A26" ] && [ -f "$B176" ] && command -v unzip >/dev/nu
     echo "ok   memory board SCSI: MRD install, /s0 and /s1, wait state copy, same drive as /h1 ($(grep '^scsi: .*sector' "$T/s.log" | sed 's/scsi: //'))"
 else
     echo "skip memory board SCSI test (A86, A26 or B176 zip not present)"
+fi
+
+# 8. Warm reset with hard disks: boot from a two-partition drive on the memory
+# board SCSI (seen by the SSDCC as /h0 and /h1), press reset, then list /h0.
+# The machine must boot from the disk again and read /h0's bitmap. 1616/OS
+# V4.7a reused the hard disks' bitmap buffers after a warm reset and crashed
+# here (../os47 README.md, V4.7x).
+if [ -f "$A26" ] && [ -f "$B176" ]; then
+    python3 tools/disklib.py mkscsi "$T/hr.img" "$A26" "$B176" >/dev/null || { echo "FAIL hard disk reset: mkscsi"; exit 1; }
+    timeout 200 $EMU --headless --scsi 0="$T/hr.img" --seconds 30 --reset-at 15 --keys-at 24 --keys 'dir /h0\n' \
+        --dump-fb "$T/hdreset.ppm" 2>/dev/null
+    check_screen hdreset "$T/hdreset.ppm" 8 "hard disk reset"
+    echo "ok   warm reset with hard disks: boots from /h1 again, /h0 readable"
+else
+    echo "skip hard disk reset test (A26 or B176 zip not present)"
 fi

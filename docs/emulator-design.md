@@ -424,6 +424,10 @@ so commands run between instructions without locks.
 - `reset cold` clears RAM and the CRTC, which makes the OS do a level 0 start;
   `reset` is the reset button (F11). In the window, Ctrl+Shift+F11 does the
   same as `reset cold`.
+- `--reset-at S` presses the reset button at S emulated seconds, without a
+  control socket. Unlike a reset through the socket, which lands at a wall
+  clock moment, it falls on the same frame on every run, so the tests can
+  compare the screen after a warm reset.
 - `type` queues keystrokes like `--keys`. With the card fitted the console is
   on the video display, so scripts redirect output to serial A (`dir /f0 >sa:
   }sa:`); `tests/control_test.py` works this way.

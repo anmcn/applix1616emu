@@ -46,6 +46,9 @@ You need a C compiler, `make`, `pkg-config` and the SDL2 development package
 
 `make test` runs the smoke tests. They need the ROM; the disk tests are skipped
 when the disk collection under `software/` is not present.
+`tests/run.sh --rom-h FILE --rom-l FILE` runs them on another ROM, such as a
+rebuilt one: screens are then compared below the start-up banner with the
+built-in ROM's, so the other ROM must behave the same.
 
 ## Running
 

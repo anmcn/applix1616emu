@@ -215,6 +215,7 @@ static void usage(const char *a0)
             "  --realtime                  pace to 7.5 MHz even when headless\n"
             "  --dump-fb FILE.ppm          write the display at exit\n"
             "  --dump-fb-at S:FILE.ppm     write the display at S emulated seconds (repeatable)\n"
+            "  --reset-at S                press the reset button (warm reset) at S emulated seconds (repeatable)\n"
             "  --keys TEXT --keys-at S     type TEXT (\\n = Return) after S emulated seconds\n"
             "  --log-io                    log peripheral accesses and bus errors\n"
             "  --trace-tail N              print the last N instructions at exit\n"
@@ -244,6 +245,8 @@ int main(int argc, char **argv)
     int shot_n = 0;
     u8 dip = 0xB0;
     struct { u64 at; const char *path; bool done; } shots[8];
+    struct { u64 at; bool done; } resets[4];
+    int nresets = 0;
     int nshots = 0;
 
     /* The clock is needed to convert times in the other options, so read it first. */
@@ -301,7 +304,10 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--no-enterproc-fix")) ep_fix = 0;
         else if (OPT("--wav")) wavpath = n;
         else if (OPT("--dump-fb")) dump = n;
-        else if (OPT("--dump-fb-at") && nshots < 8) {
+        else if (OPT("--reset-at") && nresets < 4) {
+            resets[nresets].at = (u64)(atof(n) * CPU_HZ);
+            resets[nresets++].done = false;
+        } else if (OPT("--dump-fb-at") && nshots < 8) {
             shots[nshots].at = (u64)(atof(n) * CPU_HZ);
             const char *c = strchr(n, ':');
             shots[nshots].path = c ? c + 1 : "shot.ppm";
@@ -423,6 +429,11 @@ int main(int argc, char **argv)
         if (crtc_frames() != last_frame) {
             last_frame = crtc_frames();
             control_poll();
+            for (int i = 0; i < nresets; i++)
+                if (!resets[i].done && base_cycles >= resets[i].at) {
+                    resets[i].done = true;
+                    reset_request = 1;
+                }
             if (reset_request) {
                 if (reset_request == 2) cold_reset();
                 else warm_reset();
