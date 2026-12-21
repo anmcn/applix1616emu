@@ -152,7 +152,9 @@ not modelled: the emulator answers the byte protocol that the OS driver
 - Emulated commands: block read and write, error message, flush, get and send
   ROM version, step rate, new disk and the reset levels. Others (format, Z80
   memory access and call, odd-sector access, the SCSI extras, the Z80 serial
-  port) are ignored, with a `--log-io` line.
+  port, the interrupt flags) are ignored, with a `--log-io` line. The
+  commands are listed in `docs/ssdcc-hard-disk.md`, from the ROM release
+  notes on a077.
 - Status codes are the emulator's own (the Z80's numbering is not known);
   the OS only displays the text that the error message command returns, and
   the texts are taken from the V2.2 ROM: "No /RDY signal from /F0" or "/F1" (no
