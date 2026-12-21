@@ -6,6 +6,10 @@ cd "$(dirname "$0")/.."
 EMU=build/emu1616
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+# The disk collection (not in the repository): $APPLIX_SOFTWARE, else software/
+# here or beside the repository. Tests that need it are skipped without it.
+SW=${APPLIX_SOFTWARE:-software}
+[ -d "$SW" ] || [ ! -d ../software ] || SW=../software
 
 # 1. Video console: boot, type "help", compare the screen with the golden hash.
 timeout 120 $EMU --headless --seconds 14 --keys-at 8 --keys 'help\n' --dump-fb "$T/help.ppm" 2>/dev/null
@@ -67,7 +71,7 @@ wait $EPID 2>/dev/null || true
 # 4. SSDCC floppy (docs/emulator-design.md, "SSDCC disk controller"): boot the
 # A01 boot disk from /f0, list it, then copy a file and check the image changed.
 # Needs the disk collection, which is not in the repository; skipped without it.
-ZIP=software/microbee-mspp/Collection_A/applix_a0001.zip
+ZIP=$SW/microbee-mspp/Collection_A/applix_a0001.zip
 if [ -f "$ZIP" ] && command -v unzip >/dev/null; then
     unzip -q -o "$ZIP" -d "$T"
     IMG="$T/applix_a0001/applix_a0001.raw"
@@ -93,7 +97,7 @@ fi
 
 # 5. Control socket (tools/emu1616ctl): insert, swap and eject a floppy on a
 # running machine, and a hard disk change held until a cold reset.
-ZIP13=software/microbee-mspp/Collection_A/applix_a0013.zip
+ZIP13=$SW/microbee-mspp/Collection_A/applix_a0013.zip
 if [ -f "$ZIP" ] && [ -f "$ZIP13" ] && command -v unzip >/dev/null; then
     unzip -q -o "$ZIP13" -d "$T"
     chmod 444 "$T/applix_a0013/applix_a0013.raw"
@@ -121,7 +125,7 @@ fi
 
 # 6. Disk library tool (tools/disklib.py): import a collection into a scratch
 # library, then read files from an image and from a zip.
-COLL=software/microbee-mspp/Collection_A
+COLL=$SW/microbee-mspp/Collection_A
 if [ -d "$COLL" ]; then
     DL="python3 tools/disklib.py"
     $DL import "$COLL" --lib "$T/lib" >/dev/null || { echo "FAIL disklib import"; exit 1; }
@@ -137,4 +141,40 @@ if [ -d "$COLL" ]; then
     echo "ok   disk library: import, path, ls, get from zip, find, work copy, check"
 else
     echo "skip disk library test ($COLL not present)"
+fi
+
+# 7. Memory board SCSI (docs/emulator-design.md, "Memory board SCSI"): build a
+# two-partition drive with disklib mkscsi, install the scsidvr MRD from the A86
+# support disk as the boot floppy's mrdrivers, then copy a file /s1 -> /s0 -> /s1
+# with the wait state generator on and check it, and that the wait state path
+# ran (about one bus and status poll per 512 bytes instead of one per byte).
+A86=$SW/microbee-mspp/Collection_A/applix_a0086.zip
+A26=$SW/microbee-mspp/Collection_A/applix_a0026.zip
+B176=$SW/microbee-mspp/Collection_B/applix_176.zip
+if [ -f "$A86" ] && [ -f "$A26" ] && [ -f "$B176" ] && command -v unzip >/dev/null; then
+    DL="python3 tools/disklib.py"
+    unzip -q -o "$A86" -d "$T"
+    BOOT="$T/applix_a0086/applix_a0086.raw"
+    chmod 644 "$BOOT"
+    $DL mkscsi "$T/sd.img" "$A26" "$B176" >/dev/null || { echo "FAIL scsi: mkscsi"; exit 1; }
+    timeout 200 $EMU --headless --fd0 "$BOOT" --seconds 40 --keys-at 30 \
+        --keys 'copy /f0/scsi_mrdrivers /f0/mrdrivers\n' >/dev/null 2>&1
+    $DL ls "$BOOT" /mrdrivers | grep -q " 7311 " || { echo "FAIL scsi: mrdrivers not replaced"; exit 1; }
+    timeout 200 $EMU --headless --fd0 "$BOOT" --scsi 0="$T/sd.img" --serial-a "file:$T/s.txt" --seconds 60 \
+        --keys-at 32 --log-io \
+        --keys 'sdriver rw ww\ncopy /s1/grep.xrel /s0/g.xrel\ncopy /s0/g.xrel /s1/g2.xrel\ndir /s1 >sa: }sa:\ndir /h1 >sa: }sa:\n' \
+        >/dev/null 2>"$T/s.log"
+    grep -q "g2.xrel" "$T/s.txt" || { echo "FAIL scsi: no g2.xrel in the /s1 listing"; exit 1; }
+    # The SSDCC sees the same drive: /h1 is partition 1 through the card.
+    grep -q "Device: /h1 " "$T/s.txt" && [ "$(grep -c g2.xrel "$T/s.txt")" -eq 2 ] ||
+        { echo "FAIL scsi: /h1 (SSDCC view of partition 1) does not show g2.xrel"; exit 1; }
+    $DL get "$B176" /grep.xrel "$T/want" >/dev/null
+    $DL get "$T/sd.img@1" /g2.xrel "$T/got" >/dev/null || { echo "FAIL scsi: g2.xrel not on partition 1"; exit 1; }
+    cmp -s "$T/want" "$T/got" || { echo "FAIL scsi: copied file differs"; exit 1; }
+    set -- $(sed -n 's/^scsi: \([0-9]*\) DMA bytes, \([0-9]*\) bus and status reads$/\1 \2/p' "$T/s.log")
+    [ -n "$1" ] && [ "$2" -lt $(($1 / 4)) ] ||
+        { echo "FAIL scsi: wait state path not used ($1 DMA bytes, $2 status reads)"; exit 1; }
+    echo "ok   memory board SCSI: MRD install, /s0 and /s1, wait state copy, same drive as /h1 ($(grep '^scsi: .*sector' "$T/s.log" | sed 's/scsi: //'))"
+else
+    echo "skip memory board SCSI test (A86, A26 or B176 zip not present)"
 fi

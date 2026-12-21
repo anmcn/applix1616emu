@@ -16,6 +16,11 @@
  *   +16 CMND      write: start a command
  * The card answers immediately, so the driver's timeouts never run out.
  *
+ * A whole-drive image on SCSI ID 0 (--scsi 0=FILE, the memory board's disk)
+ * also serves /h0 and /h1 when they have no image of their own: the card maps
+ * units 2 and 3 through the drive's partition table, as the real card does
+ * with the disk on the shared SCSI cable (docs/ssdcc-hard-disk.md).
+ *
  * Images can be changed while running (control socket). A floppy change takes
  * effect at once; the OS notices it by itself. A SCSI disk change is held until
  * the next cold reset, because the OS sizes and reads a fixed disk only when it
@@ -63,11 +68,13 @@ struct image {
     bool ro;
     u32 nblocks;
     char *path;
+    off_t base; /* byte offset of block 0: a partition of a whole-drive image */
 };
 
 static struct unit {
     struct image img;
     bool pending;          /* SCSI unit: a change waits for the next cold reset */
+    bool from_drive;       /* SCSI unit: follows the partition table of the SCSI drive */
     struct image next;     /* the change (fd -1 = eject) */
     u32 reads, writes;
 } units[NUNITS] = {[0 ... NUNITS - 1] = {.img.fd = -1, .next.fd = -1}};
@@ -110,6 +117,17 @@ static void hd_size_warning(int unit, const struct image *im)
         fprintf(stderr,
                 "warning: %s has %u blocks; the ROM's bitmap buffer for /h%d covers %u. Give blockdev at most %u\n",
                 im->path, im->nblocks, unit - 2, limit[unit], limit[unit]);
+}
+
+/* A whole-drive image starts with a partition table whose first entry is sector 2,
+ * not a root block; as a flat /h0 or /h1 image it would read as garbage. */
+static void drive_image_warning(int unit, const struct image *im)
+{
+    u8 t[4];
+    if (unit < 2 || im->fd < 0 || pread(im->fd, t, 4, 0) != 4) return;
+    if ((t[0] | t[1] << 8 | (t[2] & 0x1F) << 16) == 2)
+        fprintf(stderr, "warning: %s looks like a whole-drive image (partition table in sector 0); "
+                        "attach it with --scsi 0=%s instead\n", im->path, im->path);
 }
 
 static bool image_open(struct image *im, const char *path, char *err, size_t errlen)
@@ -160,6 +178,7 @@ bool ssdcc_attach(int unit, const char *path)
     image_close(&u->img);
     u->img = im;
     hd_size_warning(unit, &im);
+    drive_image_warning(unit, &im);
     image_describe(&im, d, sizeof d);
     fprintf(stderr, "ssdcc %s: %s\n", unitname[unit], d);
     return true;
@@ -194,11 +213,90 @@ bool ssdcc_change(int unit, const char *path, char *msg, size_t len)
     return true;
 }
 
+/* Partition n of the drive table in t (1 KB, from sector 0 of SCSI ID 0): the
+ * target, first sector and size in sectors. The start is in bits 0-20 of entry
+ * n (low byte first) and the target mask in its top byte; scsiutil writes LUN + 1
+ * there, which for LUN 0 is the same mask, 1 = ID 0. The size comes from
+ * hdconfig's size field when its checksum is good, else it runs to the next
+ * larger start (the memory board driver's rule), else to the end of the drive. */
+static bool table_entry(const u8 *t, int n, int *id, u32 *start, u32 *size, u32 drive_sects)
+{
+    u32 raw[16];
+    for (int i = 0; i < 16; i++)
+        raw[i] = t[4 * i] | t[4 * i + 1] << 8 | t[4 * i + 2] << 16 | (u32)t[4 * i + 3] << 24;
+    if ((raw[n] >> 21) & 7) return false; /* LUN other than 0: not modelled */
+    u8 mask = (u8)(raw[n] >> 24);
+    *id = mask ? __builtin_ctz(mask) : 0;
+    *start = raw[n] & 0x1FFFFF;
+    u8 sum = 0;
+    for (int i = 0; i < 1023; i++) sum += t[i];
+    const u8 *s = t + 256 + 12 * n;
+    u32 hsize = (u32)s[0] << 24 | s[1] << 16 | s[2] << 8 | s[3];
+    u32 next = n + 1 < 16 ? raw[n + 1] & 0x1FFFFF : 0;
+    if (sum == t[1023] && hsize) *size = hsize;
+    else if (next > *start) *size = next - *start;
+    else if (n + 1 < 16 && next == *start) *size = 0;
+    else *size = *start < drive_sects ? drive_sects - *start : 0;
+    return *size > 0 && *start > 0;
+}
+
+/* Point unit n (2 or 3) at partition n - 2 of the SCSI drive, or leave it empty. */
+static void map_unit(int n)
+{
+    struct unit *u = &units[n];
+    image_close(&u->img);
+    bool ro0;
+    u32 sects0;
+    const char *path0;
+    int fd0 = ncr_drive_fd(0, &ro0, &sects0, &path0);
+    u8 t[BLK];
+    if (fd0 < 0 || pread(fd0, t, BLK, 0) != BLK) return;
+    int id;
+    u32 start, size;
+    if (!table_entry(t, n - 2, &id, &start, &size, sects0)) return;
+    bool ro;
+    u32 sects;
+    const char *path;
+    int fd = ncr_drive_fd(id, &ro, &sects, &path);
+    if (fd < 0 || start >= sects) return;
+    if (size > sects - start) size = sects - start;
+    u32 nb = size / 2;
+    if (nb > MAXBLOCKS) nb = MAXBLOCKS;
+    char name[300];
+    snprintf(name, sizeof name, "%s partition %d (SCSI ID %d)", path, n - 2, id);
+    u->img = (struct image){.fd = dup(fd), .ro = ro, .nblocks = nb, .path = strdup(name),
+                            .base = (off_t)start * 512};
+}
+
+static void map_drive(bool log)
+{
+    for (int i = 2; i < NUNITS; i++) {
+        if (!units[i].from_drive) continue;
+        map_unit(i);
+        if (!log) continue;
+        char d[300];
+        image_describe(&units[i].img, d, sizeof d);
+        hd_size_warning(i, &units[i].img);
+        fprintf(stderr, "ssdcc %s: %s\n", unitname[i], d);
+    }
+}
+
+/* /h0 (and /h1) without an image of their own follow the drive on SCSI ID 0. */
+void ssdcc_use_drive(bool hd0, bool hd1)
+{
+    present = true;
+    units[2].from_drive = hd0;
+    units[3].from_drive = hd1;
+    map_drive(true);
+}
+
 void ssdcc_cold_reset(void)
 {
+    map_drive(false); /* the table may have changed (scsiutil -p, hdconfig) */
     for (int i = 0; i < NUNITS; i++) {
         struct unit *u = &units[i];
         if (!u->pending) continue;
+        u->from_drive = false;
         image_close(&u->img);
         u->img = u->next;
         u->next = (struct image){.fd = -1};
@@ -246,7 +344,8 @@ static void do_read(int n, u32 block)
 {
     int ec = check_unit(n, block);
     u8 buf[BLK];
-    if (ec == E_OK && pread(units[n].img.fd, buf, BLK, (off_t)block * BLK) != BLK) ec = E_NOTFOUND;
+    if (ec == E_OK && pread(units[n].img.fd, buf, BLK, units[n].img.base + (off_t)block * BLK) != BLK)
+        ec = E_NOTFOUND;
     if (g_log_io) emu_log("SSDCC read unit %d block %u -> %d", n, block, ec);
     out_byte((u8)ec);
     if (ec == E_OK) {
@@ -259,7 +358,8 @@ static void do_write(int n, u32 block)
 {
     int ec = check_unit(n, block);
     if (ec == E_OK && units[n].img.ro) ec = E_WPROT;
-    if (ec == E_OK && pwrite(units[n].img.fd, wbuf, BLK, (off_t)block * BLK) != BLK) ec = E_WPROT;
+    if (ec == E_OK && pwrite(units[n].img.fd, wbuf, BLK, units[n].img.base + (off_t)block * BLK) != BLK)
+        ec = E_WPROT;
     if (g_log_io) emu_log("SSDCC write unit %d block %u -> %d", n, block, ec);
     if (ec == E_OK) units[n].writes++;
     out_byte((u8)ec);
@@ -308,7 +408,11 @@ static void data_in(u8 v)
     case DCC_SETSTEP:
         if (++argn == 2) cmd = 0;
         break;
-    case DCC_FLUSH: case DCC_NEWDISK: case DCC_SENDSSROMVER:
+    case DCC_NEWDISK: /* the card re-reads the partition table */
+        map_drive(false);
+        cmd = 0;
+        break;
+    case DCC_FLUSH: case DCC_SENDSSROMVER:
         cmd = 0;
         break;
     default: break; /* stray byte */

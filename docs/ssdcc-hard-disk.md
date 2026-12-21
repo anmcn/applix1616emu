@@ -292,31 +292,31 @@ code must keep IX and IY, which the ROM uses as pointers.
 
 ## The emulator today
 
-The emulator's hard disk units are flat images, one file per partition,
-block `b` at offset `1024 b`. Unit 16, `DCC_SET_ID`, `DCC_SCSICMND`,
-`DCC_READMEM` and `DCC_SFMT` are ignored, so `hdconfig` and `config` cannot
-run, and an image read from a real SSDCC drive cannot be attached directly.
-Disks made with `blockdev` in the emulator work, once `blockdev` has also
-written a boot program if the disk is to boot. Sector access (`$10`, `$11`)
-is ignored too, so `dos.exec` cannot read MS-DOS floppies, and error code 9
-returns "Invalid error number" instead of a date.
+`--hd0` and `--hd1` take flat images, one file per partition, block `b` at
+offset `1024 b`. Without them, a whole-drive image on `--scsi 0=FILE` (512-byte
+sectors, shared with the memory board's NCR5380) serves units 2 and 3: the
+emulator reads the table from the drive's first 1 KB at start-up, at a cold
+reset and on `DCC_NEWDISK`, and maps unit `2 + n` to entry `n`:
 
-## Proposed: whole-drive images
+- the start is bits 0 to 20 of the entry and the target is the mask in
+  byte 3 (`scsiutil` writes `LUN + 1` there, which for LUN 0 is mask 1, ID 0);
+  an entry with LUN bits set is left unmapped;
+- the size is `hdconfig`'s size field when the checksum is good, else up to the
+  next larger start (the memory board driver's rule), else to the end of the
+  drive; capped at 65,536 blocks;
+- a missing entry or target leaves the unit empty ("SCSI ID n is not
+  responding").
 
-To use a dump of a real drive, and to run `hdconfig`:
+This rests on open item 1 (that the V2.2 ROM reads the table from sectors 0
+and 1 of ID 0). `disklib.py mkscsi` turns flat images into such a drive, one
+partition each. A whole-drive image given to `--hd0` gets a warning.
 
-1. `--scsi ID=FILE` attaches a whole drive (512-byte sectors). At reset the
-   emulator reads the partition table from the drive with ID 0 (first 1 KB)
-   and maps units 2 and up through it. Flat `--hd0` images stay as they are.
-   The same drive images would serve the memory board's NCR5380 (phase 3),
-   whose driver reads the table itself, so one image works through both
-   `/h` and `/s` as on the real machine.
-2. Unit 16 reads and writes the table; `DCC_NEWDISK` re-reads it.
-3. `DCC_SET_ID` and `DCC_SCSICMND` for TEST UNIT READY, READ CAPACITY and
-   REQUEST SENSE, with a small Z80 buffer at `$7900` for `DCC_READMEM`.
-   `DCC_SFMT` succeeds without changing the image.
-
-Before building it, open items 1 and 2 should be settled from the Z80 ROM.
+Unit 16, `DCC_SET_ID`, `DCC_SCSICMND`, `DCC_READMEM` and `DCC_SFMT` are still
+ignored, so `hdconfig` and `config` cannot run; `scsiutil` (memory board) can
+change the table instead. Disks made with `blockdev` work, once `blockdev` has
+also written a boot program if the disk is to boot. Sector access (`$10`,
+`$11`) is ignored too, so `dos.exec` cannot read MS-DOS floppies, and error
+code 9 returns "Invalid error number" instead of a date.
 
 ## Open items
 
@@ -329,5 +329,5 @@ Before building it, open items 1 and 2 should be settled from the Z80 ROM.
    which ROM version first read the V2.0 format.
 3. Whether units beyond 5 work with V2.2 (the table allows 14 entries; only
    `/h0` to `/h3` have drivers in the sources found).
-4. The user's old drive: which controller it was on, and whether it can be
-   read. A dump would answer items 1 and 2.
+4. The user's old drive was on the memory board (`/s0`, `/s1`), booted
+   through the SSDCC's `/h0`. A dump would answer items 1 and 2.

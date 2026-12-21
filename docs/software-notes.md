@@ -21,6 +21,38 @@ and settings. How the emulator models the hardware is in
   in the window to capture the host mouse; Ctrl+Shift+F10 releases it.
 - `--crt-blur sharp` (or Ctrl+Shift+F12) suits MGR's high resolution modes.
 
+## Memory board SCSI disks (/s0 to /s3)
+
+Disks on the memory board's SCSI port need the `scsidvr` driver, which is
+not in ROM V4.5a: it is loaded from `mrdrivers` on the boot disk. How the
+emulator models the port is in `docs/emulator-design.md`, "Memory board
+SCSI".
+
+- Attach a whole-drive image with `--scsi 0=drive.img` (ID 0 is `/s0` to
+  `/s3`; `xscsidvr.mrd` serves ID 1 as `/x0` to `/x3`). The memory board must
+  be fitted (`--ram-exp` 1 or more, the default is 4).
+- The same drive is the SSDCC's `/h0` and `/h1` (partitions 0 and 1), so a
+  machine with both cards boots from `/h0` with no floppy: put
+  `scsidvr.mrd` in `/h0/mrdrivers` and the driver adds `/s0` at boot. To add
+  it, copy `/scsi/scsidvr.mrd` from b006 into `/h0/sys` and run `buildmrd`
+  there with the existing driver list plus `scsidvr.mrd` (the options and
+  list are in the disk's `makemrd.shell`, if it has one).
+- A boot disk with the driver: make a work copy of a086 (`disklib.py work
+  a86`), boot it, and type `copy /f0/scsi_mrdrivers /f0/mrdrivers`. The next
+  boot shows "SCSI disk code installed". The driver files and the manual
+  (`/scsi/scsi.doc`) are on a075, a086, b006 and b008; b006 has the source.
+- Wait states make the driver faster on a real machine (the readme gives the
+  best interleave as 2 with them and 3 without):
+  `sdriver rw ww` turns them on (put it in `autoexec.shell`); `rn` and `wn`
+  turn them off.
+- The manual suggests `cd /s0!assign /h0 /s0!assign /h1 /s1` at the top of
+  `autoexec.shell`, so that programs that name `/h0` use `/s0`.
+- `disklib.py parts drive.img` lists the partitions, `disklib.py ls
+  drive.img@1` lists `/s1`, and `disklib.py mkscsi drive.img a26 b176` builds
+  a drive from file system images, one partition each (a flat `/h0` image
+  becomes partition 0 this way). `scsiutil` on the
+  support disks changes the partition table from inside the 1616.
+
 ## MGR (Bellcore window manager)
 
 Sources: `mgr/README`, `mgr/doc/mgr.doc` and `mgr/doc/video.doc` on the MGR

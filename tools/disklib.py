@@ -17,8 +17,11 @@ running the emulator. Python 3 standard library only.
   disklib.py find PATTERN [--lib DIR]      find files (glob, any case) on all disks
   disklib.py get IMAGE PATH [OUT]          copy a file or directory tree out
   disklib.py check IMAGE...                read every file; report damage
+  disklib.py parts DRIVE                   partition table of a SCSI drive image
+  disklib.py mkscsi OUT FSIMAGE...         build a SCSI drive image, one partition each
 
 IMAGE is a library ID (a01, b004, sw12), a .raw file, or a .zip holding one.
+IMAGE@N is partition N of a whole-drive SCSI image (the memory board's /sN).
 DIR defaults to $APPLIX_DISKS, else software/disks under the repository.
 
 File system (1616/OS V4, ksrc/include/blkio.h and files.h): 1 KB blocks.
@@ -28,6 +31,15 @@ bitmap start, directory start, directory blocks, removable, boot block), a
 contiguous run of blocks of 64-byte entries. A file's entry points at a
 contiguous run of block-map blocks, each holding 512 block numbers; small
 V4.2 files may list their first four blocks in the entry instead.
+
+SCSI drive images (memory board, scsidvr.c and scsiutil.c on the support
+disks): 512-byte sectors. Sector 0 starts with sixteen little-endian longs,
+the first sector of partitions 0-15 in bits 0-20 (scsiutil puts LUN + 1 in
+bits 24-26; the driver ignores it). The first partition starts at sector 2.
+A partition runs to the next larger start; the driver stops at the first
+start that is smaller, and skips equal ones; mkscsi zeros the entries after
+the end marker so the driver stops there. Each partition holds a 1616/OS
+file system as above.
 """
 import fnmatch
 import hashlib
@@ -47,6 +59,8 @@ V4_2MAGIC = 0xD742
 MAXFFSIZE = 4 * BLK
 MONTHS = ["???", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SECT = 512
+NPARTS = 16
 DEFAULT_PREFIX = {"shareware": "sw"}
 
 
@@ -290,8 +304,36 @@ def write_catalogue(lib, index):
         f.write("\n".join(lines) + "\n")
 
 
+def partitions(data):
+    """[(n, first byte, end byte)] of a SCSI drive image, by the driver's rules."""
+    if len(data) < 2 * SECT:
+        raise FsError("too small for a SCSI drive image")
+    raw = struct.unpack("<16I", data[:64])
+    starts = [v & 0x1FFFFF for v in raw]
+    luns = [(v >> 21) & 7 for v in raw]
+    total = len(data) // SECT
+    out = []
+    for i in range(NPARTS):
+        nxt = starts[i + 1] if i + 1 < NPARTS else total
+        if starts[i] == nxt:
+            continue
+        if starts[i] > nxt and i + 1 < NPARTS and luns[i] == luns[i + 1]:
+            break
+        end = min(nxt if nxt > starts[i] else total, total)
+        if 0 < starts[i] < end:
+            out.append((i, starts[i] * SECT, end * SECT))
+    return out
+
+
 def resolve(spec, args):
-    """IMAGE argument -> (label, bytes)."""
+    """IMAGE or IMAGE@N argument -> (label, bytes)."""
+    m = re.match(r"(.+)@(\d+)$", spec)
+    if m and not os.path.exists(spec):
+        label, data = resolve(m.group(1), args)
+        for n, lo, hi in partitions(data):
+            if n == int(m.group(2)):
+                return f"{label}@{n}", data[lo:hi - (hi - lo) % BLK]
+        raise FsError(f"{label}: no partition {m.group(2)}")
     if os.path.exists(spec):
         if spec.lower().endswith(".zip"):
             got = zip_raw(spec)
@@ -443,8 +485,54 @@ def cmd_check(args):
     return status
 
 
+def cmd_parts(args):
+    label, data = resolve(args["pos"][0], args)
+    parts = partitions(data)
+    if not parts:
+        raise FsError(f"{label}: no partitions (not a SCSI drive image?)")
+    print(f"{label}: {len(data) // SECT} sectors")
+    for n, lo, hi in parts:
+        try:
+            d = Disk(data[lo:hi - (hi - lo) % BLK], f"{label}@{n}")
+            fs = f"volume {d.volume}, {d.nblocks} blocks"
+        except FsError:
+            fs = "no 1616/OS file system"
+        print(f"  @{n}  sectors {lo // SECT}-{hi // SECT - 1}  ({(hi - lo) // BLK} KB)  {fs}")
+    return 0
+
+
+def cmd_mkscsi(args):
+    out, srcs = args["pos"][0], args["pos"][1:]
+    if os.path.exists(out):
+        raise FsError(f"{out} exists; not overwritten")
+    if not 1 <= len(srcs) < NPARTS:  # one entry is the end marker
+        raise FsError(f"mkscsi: 1 to {NPARTS - 1} file system images")
+    images = []
+    for s in srcs:
+        label, data = resolve(s, args)
+        Disk(data, label)  # must hold a file system
+        images.append(data)
+    starts, at = [], 2
+    for data in images:
+        starts.append(at)
+        at += len(data) // SECT
+    # The entry after the last partition marks its end. scsiutil repeats it to the
+    # end of the table, which makes the driver read a root block at the end marker;
+    # zeros after it make the driver stop there instead (smaller start, same LUN).
+    starts.append(at)
+    starts += [0] * (NPARTS - len(starts))
+    table = struct.pack("<16I", *[s | (1 << 24) if s else 0 for s in starts])  # LUN 0, as scsiutil writes it
+    with open(out, "wb") as f:
+        f.write(table.ljust(2 * SECT, b"\0"))
+        for data in images:
+            f.write(data)
+    print(out)
+    return 0
+
+
 COMMANDS = {"import": (cmd_import, 1), "list": (cmd_list, 0), "path": (cmd_path, 1), "work": (cmd_work, 1),
-            "ls": (cmd_ls, 1), "find": (cmd_find, 1), "get": (cmd_get, 2), "check": (cmd_check, 1)}
+            "ls": (cmd_ls, 1), "find": (cmd_find, 1), "get": (cmd_get, 2), "check": (cmd_check, 1),
+            "parts": (cmd_parts, 1), "mkscsi": (cmd_mkscsi, 2)}
 
 
 def main(argv):

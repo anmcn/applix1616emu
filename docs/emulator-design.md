@@ -83,8 +83,7 @@ Peripheral details:
 | `crt.c` | Monitor look (optional) | `--crt`: scan lines and beam blur, see "CRT look" |
 | `mouse.c` | Serial mouse | Mouse Systems or Microsoft packets on an SCC channel, see "Serial mouse" |
 | `kbd.c` | XT keyboard | SDL key to XT scan code; delivered through the VIA shift register |
-| `ncr5380.c` | NCR5380 | Register file at `FFDE00`, including the pseudo-DMA ports at `+$100` and `+$180`. Initiator-only |
-| `scsi_disk.c` | SCSI target | Raw image file; INQUIRY, TEST UNIT READY, REQUEST SENSE, READ/WRITE (6 and 10), READ CAPACITY, MODE SENSE |
+| `ncr5380.c` | NCR5380 and SCSI disks | Registers at `FFDE00`, the wait state and EOP windows at `+$100` and `+$180`, initiator only; whole-drive images of 512-byte sectors. See "Memory board SCSI" |
 | `audio.c` | DAC and mux | Four held levels; output 0 = right, 1 = left; 48 kHz stereo to an SDL queue and `--wav` file |
 | `debug.c` | Monitor | Breakpoints, memory and register dump, trace log, disassembly via Musashi |
 | `main.c` | Command line, scheduler | Options for ROM paths, RAM size, SCSI images, headless mode, serial target |
@@ -239,19 +238,83 @@ Not modelled: curvature, a shadow mask or aperture grille, phosphor
 persistence and glow. The tuning was judged by eye, not against a real 1616
 monitor (open item 7).
 
-### SCSI boot path
+### Memory board SCSI
 
-1. Expansion RAM (1 to 4 MB) and the SCSI controller are enabled by command
-   line options (`--ram 1M`, `--scsi 0=disk.img`). On-board RAM moves up as the
-   manual describes.
-2. The OS drives the 5380 as an initiator: arbitration, selection, command,
-   data, status, message. The emulated bus is a state machine for one target.
-3. Block transfers use the pseudo-DMA ports. The first version treats DRQ as
-   always ready.
-4. Boot flow per the manual: the OS searches `/RD`, `/F0`, `/F1`, `/H0`, `/H1`
-   for a bootable root block, loads the boot block to `$3C00` and jumps to it.
-   Which device the ROM can reach through the memory board SCSI is an open
-   item (below).
+`src/ncr5380.c` emulates the memory board's NCR5380 and the disks on its SCSI
+bus. Sources: the board's manual `scsi.doc` and readme, the driver source
+`scsidvr.c` (memory board support disks a075, a086, b006 and b008; the source
+is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
+`haulio.as`.
+
+- **Driver.** ROM V4.5a has no driver for this port (open item 1). The
+  `scsidvr.mrd` memory-resident driver, loaded from `mrdrivers` on the boot
+  disk, installs `/s0` to `/s3` for SCSI ID 0, one per partition;
+  `xscsidvr.mrd` is the same driver for ID 1, as `/x0` to `/x3`. So the
+  machine boots from a floppy (or `/h0`) and then uses `/s0`. Disk a086 has a
+  ready-made `scsi_mrdrivers`. ROM V4.7a builds the driver into the ROM
+  (`ksrc/ssrom/scsidvr.c`), but no image of that ROM is available.
+- **Address map.** The registers are at `$FFDE00` + 8 x n (n = 0 to 7), on the
+  upper data lane. `$FFDF00` (output) and `$FFDF30` (input) are the same data
+  registers through the wait state generator: the SCSI PAL holds /DTACK until
+  the 5380 asserts DRQ. `$FFDF80` and `$FFDFB0` do the same and also assert
+  /EOP, which ends a DMA transfer. The board is present whenever the memory
+  board is (`--ram-exp` 1 or more); without it the addresses bus error, which
+  is how the driver's `isthere()` test finds no board.
+- **5380 model.** Initiator only; the driver selects without arbitrating. DRQ
+  is set when DMA mode is on, a transfer has been started (register 5 for send,
+  register 7 for initiator receive), the target asserts REQ in a phase that
+  matches the target command register, the direction agrees, and the transfer
+  has not ended. The PAL asserts DACK in the wait window, so any access there
+  is a DMA access whatever the register bits. A target is always ready, so a
+  wait ends at once; an access with no DRQ would wait until the 1616's bus
+  timeout on the real board, so here it is a bus error (`haulio()` installs a
+  handler for that). An EOP access sets the end of DMA flag, which clears when
+  DMA mode is turned off. Status and message bytes use the REQ/ACK handshake
+  through the initiator command register.
+- **Wait states.** The driver starts with them off; `sdriver rw ww` turns them
+  on for reads and writes (`rn`, `wn` turn them off). With them on, it checks
+  DRQ once per 512 bytes and then moves the sector in an unrolled loop;
+  without them it checks before every byte. A file copy of 255,408 DMA bytes
+  made 256,063 bus and status reads with them off and 38,573 with them on
+  (`--log-io` prints both counts at exit). The readme gives an interleave of 2
+  with wait states and 3 without, and warns that Adaptec controllers fail with
+  read wait states. The emulator has no transfer timing, so the speed gain
+  does not show.
+- **Targets.** `--scsi ID=IMG`, repeatable. Each image is a whole drive of
+  512-byte sectors, written in place; a read-only file answers writes with
+  CHECK CONDITION (data protect). LUN 0 only. Commands: TEST UNIT READY,
+  REZERO, REQUEST SENSE (four-byte form for length 0, else extended), FORMAT
+  UNIT, READ and WRITE (6 and 10), SEEK, INQUIRY, MODE SELECT (data ignored),
+  MODE SENSE (6), START/STOP, PREVENT/ALLOW, READ CAPACITY and VERIFY. FORMAT
+  does not change the image.
+- **Partition table** (`scsiutil.c`, `scsidvr.c`). Sector 0 starts with
+  sixteen little-endian longs, the first sector of each partition in bits 0
+  to 20. `scsiutil` writes LUN + 1 in bits 24 to 26, which the driver ignores.
+  The first partition starts at sector 2. A partition runs to the next larger
+  start; the driver skips equal starts and stops at the first smaller one.
+  `scsidvr.mrd` reads four partitions and `scsidvr6.mrd` six. Each partition
+  holds a 1616/OS file system, whose root block gives its size; the driver's
+  bitmap buffer limit (20,000 bytes) allows 160,000 blocks per partition.
+  `tools/disklib.py` reads partitions as `IMAGE@N`, lists the table with
+  `parts` and builds a drive from file system images with `mkscsi`.
+- **No drive attached.** With the board fitted and no drive, the driver
+  prints its selection and partition table errors at boot, then "SCSI disk
+  code installed" anyway; `/s0` then gives "Bad block device". This follows
+  from the driver source.
+- **Same disk through the SSDCC.** The SSDCC's SCSI port and the memory
+  board share the cable, so the drive on ID 0 is also the SSDCC's hard disk.
+  Unless `--hd0` or `--hd1` give images of their own, `--scsi 0=FILE` fits the
+  card and maps `/h0` and `/h1` to partitions 0 and 1 of the drive, reading
+  the table at start-up, at a cold reset and on `DCC_NEWDISK` (details in
+  `docs/ssdcc-hard-disk.md`, "The emulator today"). That is how a machine
+  with both cards boots: the ROM boots from `/h0` through the SSDCC, loads
+  `/h0/mrdrivers` with `scsidvr.mrd`, and the driver then installs `/s0` on
+  the same partition. `scsi.doc` (section 1.4) warns that writing to a
+  partition through both `/h0` and `/s0` corrupts it, and suggests
+  `assign /h0 /s0` in `autoexec.shell`; the emulator, like the hardware,
+  does not stop it. A whole-drive image given to `--hd0` gets a warning.
+- Not modelled: arbitration, reselection, target mode, the 5380 interrupt and
+  parity, transfer time, and disk changes through the control socket.
 
 ### SSDCC disk controller
 
@@ -263,7 +326,9 @@ not modelled: the emulator answers the byte protocol that the OS driver
 - Options `--fd0`, `--fd1` (units 0 and 1, `/f0` and `/f1`) and `--hd0`,
   `--hd1` (units 2 and 3, `/h0` and `/h1`). An image is a flat file of 1 KB
   logical blocks; the floppy collection's `.raw` files (819,200 bytes, 800
-  blocks) load as they are, once unzipped.
+  blocks) load as they are, once unzipped. Without `--hd0` or `--hd1`, a
+  whole-drive image on `--scsi 0=` serves those units instead ("Memory
+  board SCSI").
 - The card answers at `$FFFFC0`-`$FFFFDF` (odd lane) only when at least one
   unit is given, as an image or as `empty` (the card fitted, nothing in that
   unit). Without one the OS's presence probe takes a bus error and no disk
@@ -310,7 +375,7 @@ without expansion RAM it takes a bus error, which matches an unexpanded
 machine (manual section 4, "RAMs": nothing answers at `$100000`).
 
 Hard disks behind the card (units, the partition table, size limits, and
-what the emulator would need for whole-drive images) are described in
+how the emulator maps a whole-drive image) are described in
 `docs/ssdcc-hard-disk.md`. In short: give `blockdev` at most 40,960 blocks
 for `/h0` and 16,384 for `/h1`, then restart (or `reset cold`).
 
@@ -394,6 +459,11 @@ Built and tested (`make test`):
   Ctrl+Shift+F11 power cycle (level 0 start), F12 screenshot. `--headless`
   runs without a window. `--crt` adds scan lines and beam blur, at two levels
   (`--crt-blur soft|sharp`; Ctrl+Shift+F12 cycles off, soft, sharp).
+- Phase 3: expansion RAM (`--ram-exp`), and the memory board's NCR5380 with
+  whole-drive SCSI images (`--scsi ID=IMG`). The `scsidvr` driver from the
+  memory board support disks installs `/s0` and `/s1` from a two-partition
+  image and copies files with wait states on and off. See "Memory board
+  SCSI".
 
 Findings that differ from, or are missing in, the hardware manual:
 
@@ -464,8 +534,8 @@ Known limitations:
 - Cassette read and the Centronics port are latches only. Nothing reads their
   output.
 
-Next: phase 3. The SSDCC provides the first boot device (open item 1), so
-the memory board driver can be loaded from a floppy's `mrdrivers`.
+Next: check the SCSI model against an image of a real drive (open item
+2), then the phase 4 items.
 
 ## Open items
 
@@ -483,14 +553,15 @@ the memory board driver can be loaded from a floppy's `mrdrivers`.
    installs the memory board driver; (d) a non-faithful shortcut in the
    emulator. Route (b) is now available: the SSDCC is emulated at the
    command level (see "SSDCC disk controller"), and `/h0` images work through
-   it too. Whether the old drive was on the SSDCC or the memory board is
-   still open. This is
+   it too. Route (b) is built for the memory board: see "Memory board
+   SCSI". The user's drive was on the memory board (`/s0`, `/s1`). This is
    inferred from `mon.c`, `scsidvr.c` and the ROM strings; the ROM has not
    been disassembled.
 2. **Disk image format.** Resolved for floppies: the collection's `.raw`
    images are flat files of 1 KB logical blocks in block order (block 0 is
-   the root block). A SCSI image is assumed to be the same; confirm when one
-   exists.
+   the root block). A memory board drive image is assumed to be 512-byte sectors
+   with the partition table in sector 0 and a file system in each partition
+   ("Memory board SCSI"). Confirm against an image of a real drive.
 3. **Palette and latch data path.** Resolved for the emulator: the OS writes
    bytes to the even palette addresses and the odd latch addresses
    (`vdriver.c`), so the palette sits on the upper data lane and the latches on
@@ -518,3 +589,10 @@ the memory board driver can be loaded from a floppy's `mrdrivers`.
    the grey levels for half-pixel values 1 and 2, and that RA2 reaches A15. A
    PAL dump, or a photo of MGR on a real 1616 with another palette, would
    confirm or correct this.
+9. **Memory board SCSI details.** Not known from the sources: whether the 5380's
+   interrupt line is connected, how long the bus timeout is when a wait state
+   access gets no DRQ, and why Adaptec controllers fail with read wait states
+   (a086 `/scsi/readme`). An image of a real drive would confirm the partition
+   table layout and the sector size; a disk formatted with 256-byte or 1 KB
+   sectors would need the driver's `b4` or `b1` option, which the emulated disk
+   does not support.

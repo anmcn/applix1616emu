@@ -19,14 +19,16 @@ It is written in C, uses the [Musashi](https://github.com/kstenerud/Musashi)
   mouse).
 - The SSDCC card at the command level: `/f0` and `/f1` floppies and `/h0` and
   `/h1` SCSI disks, from image files.
+- The memory board's NCR5380 SCSI interface, with its wait state generator,
+  and whole-drive disk images: `/s0` to `/s3` through the `scsidvr` driver.
 - A control socket for changing disks, resetting and typing while running
   (`tools/emu1616ctl`), and a disk library tool (`tools/disklib.py`).
 - Headless runs with screen dumps, instruction tracing, breakpoints and a
   disassembler, for debugging.
 
-Not yet done: the memory board's NCR5380 SCSI interface, booting whole-drive
-SCSI images, and the SSDCC's own Z80. See the open items in
-[docs/emulator-design.md](docs/emulator-design.md).
+Not yet done: the SSDCC's own Z80, and booting straight from the memory board's
+SCSI (ROM V4.5a needs its driver loaded from another disk first). See the open
+items in [docs/emulator-design.md](docs/emulator-design.md).
 
 ## You need a ROM
 
@@ -48,6 +50,7 @@ when the disk collection under `software/` is not present.
 ## Running
 
     ./build/emu1616 --fd0 disk.img --hd0 hdd.img
+    ./build/emu1616 --scsi 0=drive.img    # whole drive: /h0 and /s0
 
 `./build/emu1616 --help` lists every option. Disk images are written in place,
 so keep copies of the ones you care about or make them read only.

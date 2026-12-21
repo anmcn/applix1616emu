@@ -293,8 +293,8 @@ disassembly. Phase 1 alone is about 8 to 12.
 ## Disassembling the V2.2 ROM
 
 A targeted disassembly, not a full one, is worth doing when either
-whole-drive SCSI images (`docs/ssdcc-hard-disk.md`, "Proposed: whole-drive
-images") or the Z80 level is started; neither needs it before then.
+the whole-drive SCSI mapping needs confirming (`docs/ssdcc-hard-disk.md`,
+"The emulator today") or the Z80 level is started.
 
 What it would settle: the partition table's place on the drive, unit 16's
 block number and the table format (hard disk open items 1 to 3); the block

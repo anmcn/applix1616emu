@@ -115,6 +115,7 @@ void cpu_reset_instr(void)
     /* The RESET instruction pulses the system reset line: the VIA resets. */
     if (g_log_io) emu_log("RESET instruction");
     via_reset();
+    ncr_reset();
 }
 
 void cpu_instr_hook(unsigned int pc)
@@ -141,6 +142,7 @@ static void warm_reset(void)
     bus_reset();
     via_reset();
     scc_reset();
+    ncr_reset();
     m68k_pulse_reset();
 }
 
@@ -191,6 +193,10 @@ static void usage(const char *a0)
             "  --hd0 IMG --hd1 IMG         SCSI disk images behind the SSDCC (/h0, /h1)\n"
             "                              images are written in place; make them read only to protect them\n"
             "                              IMG \"empty\" fits the card with nothing in that unit\n"
+            "  --scsi ID=IMG               whole-drive disk on the memory board's SCSI (ID 0-7, repeatable;\n"
+            "                              scsidvr.mrd serves ID 0 as /s0-/s3, xscsidvr.mrd ID 1 as /x0-/x3);\n"
+            "                              the SSDCC's /h0 and /h1 are partitions 0 and 1 of the ID 0 drive\n"
+            "                              unless --hd0/--hd1 give images of their own\n"
             "  --control PATH              control socket for disk changes and resets (tools/emu1616ctl)\n"
             "  --dip HEX                   input port switch bits (default b0: run mode, console on video)\n"
             "  --serial-a SPEC --serial-b SPEC   null | stdio | pty | tcp:PORT | file:PATH\n"
@@ -230,6 +236,7 @@ int main(int argc, char **argv)
     bool realtime = false, headless = false, gui = false, mute = false;
     int ep_fix = -1; /* -1 = default: on for the 68010 */
     const char *disk[4] = {NULL, NULL, NULL, NULL}; /* SSDCC units */
+    const char *scsi[8] = {NULL}; /* memory board SCSI IDs */
     const char *ctlpath = NULL;
     const char *wavpath = NULL;
     unsigned long last_frame = 0;
@@ -266,6 +273,12 @@ int main(int argc, char **argv)
         else if (OPT("--fd1")) disk[1] = n;
         else if (OPT("--hd0")) disk[2] = n;
         else if (OPT("--hd1")) disk[3] = n;
+        else if (OPT("--scsi")) {
+            char *eq;
+            long id = strtol(n, &eq, 10);
+            if (eq == n || *eq != '=' || id < 0 || id > 7) { fprintf(stderr, "--scsi: ID=IMG, ID 0-7\n"); return 2; }
+            scsi[id] = eq + 1;
+        }
         else if (OPT("--control")) ctlpath = n;
         else if (OPT("--dip")) dip = (u8)strtoul(n, NULL, 16);
         else if (OPT("--serial-a")) sa = n;
@@ -333,6 +346,16 @@ int main(int argc, char **argv)
     }
     for (int u = 0; u < 4; u++)
         if (disk[u] && !ssdcc_attach(u, disk[u])) return 1;
+    ncr_init();
+    ncr_set_present(expmb > 0); /* the 5380 is on the memory board */
+    for (int id = 0; id < 8; id++) {
+        if (!scsi[id]) continue;
+        if (expmb == 0) { fprintf(stderr, "--scsi needs the memory board (--ram-exp 1 or more)\n"); return 2; }
+        if (!ncr_attach(id, scsi[id])) return 1;
+    }
+    /* The SSDCC's SCSI port shares the cable: /h0 and /h1 without images of their
+     * own are partitions 0 and 1 of the drive on ID 0, and the card is fitted. */
+    if (scsi[0] && (!disk[2] || !disk[3])) ssdcc_use_drive(!disk[2], !disk[3]);
     if (ctlpath && !control_open(ctlpath)) return 1;
     serial_backend *ba = serial_open(sa), *bb = serial_open(sb);
     if (!ba || !bb) return 1;
@@ -443,6 +466,7 @@ int main(int argc, char **argv)
         }
     if (dump && !video_write_ppm(dump)) fprintf(stderr, "cannot render display to %s\n", dump);
     ssdcc_report();
+    ncr_report();
     control_close();
     audio_shutdown();
     if (gui) gui_shutdown();

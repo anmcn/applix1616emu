@@ -200,6 +200,10 @@ static void io_write8(u32 a, u8 v)
 
 /* SSDCC card window on the expansion bus: $FFFFC0-$FFFFDF, top of the map */
 #define SSDCC_LO 0xFFFFC0u
+/* Memory board NCR5380 and its wait state windows: $FFDE00-$FFDFFF */
+#define NCR_LO 0xFFDE00u
+#define NCR_HI 0xFFE000u
+static inline bool ncr_at(u32 a) { return a >= NCR_LO && a < NCR_HI && ncr_present(); }
 
 static u32 watch_lo = 1, watch_hi = 0;
 
@@ -254,6 +258,10 @@ static inline u8 read_byte(u32 a)
     }
     case 15:
         if (a >= SSDCC_LO && ssdcc_present()) return ssdcc_read(a);
+        if (ncr_at(a)) {
+            u8 v;
+            if (ncr_read(a, &v)) return v;
+        }
         break;
     }
     berr_unmapped(a, 0);
@@ -273,6 +281,7 @@ static inline void write_byte(u32 a, u8 v)
     case 7: io_write8(a, v); return;
     case 15:
         if (a >= SSDCC_LO && ssdcc_present()) { ssdcc_write(a, v); return; }
+        if (ncr_at(a) && ncr_write(a, v)) return;
         break;
     }
     berr_unmapped(a, 1);
@@ -296,7 +305,7 @@ unsigned int m68k_read_memory_16(unsigned int a)
     u8 *p;
     if (!overlay && (p = ram_at(a)) != NULL) return (p[0] << 8) | p[1];
     if (overlay || (a >> 20) == 5) return (rom[a & (ROM_SIZE - 1)] << 8) | rom[(a + 1) & (ROM_SIZE - 1)];
-    if ((a >> 20) == 6 || (a >> 20) == 7 || (a >= SSDCC_LO && ssdcc_present())) {
+    if ((a >> 20) == 6 || (a >> 20) == 7 || (a >= SSDCC_LO && ssdcc_present()) || ncr_at(a)) {
         u8 hi = read_byte(a), lo = read_byte(a + 1);
         return (hi << 8) | lo;
     }
@@ -324,7 +333,7 @@ void m68k_write_memory_16(unsigned int a, unsigned int v)
     case 6:
     case 7: write_byte(a, (u8)(v >> 8)); write_byte(a + 1, (u8)v); return;
     case 15:
-        if (a >= SSDCC_LO && ssdcc_present()) { write_byte(a, (u8)(v >> 8)); write_byte(a + 1, (u8)v); return; }
+        if ((a >= SSDCC_LO && ssdcc_present()) || ncr_at(a)) { write_byte(a, (u8)(v >> 8)); write_byte(a + 1, (u8)v); return; }
         break;
     }
     berr_unmapped(a, 1);

@@ -111,6 +111,18 @@ bool ssdcc_busy(void);       /* in the middle of a command */
 bool ssdcc_change(int unit, const char *path, char *msg, size_t len); /* path NULL = eject */
 void ssdcc_cold_reset(void); /* apply held SCSI disk changes */
 void ssdcc_status(char *buf, size_t len);
+void ssdcc_use_drive(bool hd0, bool hd1); /* map /h0, /h1 through the SCSI ID 0 drive's table */
+
+/* ---- ncr5380.c: memory board SCSI ---- */
+void ncr_init(void);
+void ncr_set_present(bool fitted); /* the memory board is fitted */
+bool ncr_present(void);
+bool ncr_attach(int id, const char *path); /* whole-drive image of 512-byte sectors */
+bool ncr_read(u32 addr, u8 *v);    /* false: bus error (wait window with no DRQ) */
+bool ncr_write(u32 addr, u8 v);
+void ncr_reset(void);
+void ncr_report(void);
+int ncr_drive_fd(int id, bool *ro, u32 *nsect, const char **path); /* -1 if no drive */
 
 /* ---- control.c ---- */
 bool control_open(const char *path);
