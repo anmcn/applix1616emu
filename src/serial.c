@@ -1,4 +1,5 @@
-/* Host endpoints for the SCC channels: null, stdio, pty, tcp:PORT, file:PATH. */
+/* Host endpoints for the SCC channels: null, stdio, pty, tcp:PORT, file:PATH,
+ * mouse (Mouse Systems) and mouse:ms (Microsoft). */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -14,7 +15,7 @@
 
 #include "emu.h"
 
-enum kind { K_NULL, K_STDIO, K_PTY, K_TCP, K_FILE };
+enum kind { K_NULL, K_STDIO, K_PTY, K_TCP, K_FILE, K_MOUSE };
 
 struct serial_backend {
     enum kind kind;
@@ -33,6 +34,11 @@ serial_backend *serial_open(const char *spec)
     if (!spec || !strcmp(spec, "null")) {
         s->kind = K_NULL;
         snprintf(s->desc, sizeof s->desc, "null");
+    } else if (!strcmp(spec, "mouse") || !strcmp(spec, "mouse:ms")) {
+        bool ms = spec[5] == ':';
+        s->kind = K_MOUSE;
+        mouse_attach(ms);
+        snprintf(s->desc, sizeof s->desc, "%s mouse", ms ? "Microsoft" : "Mouse Systems");
     } else if (!strcmp(spec, "stdio")) {
         s->kind = K_STDIO;
         s->in = 0;
@@ -89,6 +95,7 @@ static void tcp_accept(serial_backend *s)
 
 int serial_read(serial_backend *s)
 {
+    if (s->kind == K_MOUSE) return mouse_read_byte();
     if (s->kind == K_TCP) tcp_accept(s);
     if (s->in < 0 || s->kind == K_FILE) return -1;
     struct pollfd p = { .fd = s->in, .events = POLLIN };

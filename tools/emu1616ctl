@@ -8,6 +8,8 @@ usage: emu1616ctl [-s SOCKET] COMMAND [ARGS...]
   eject fd0|fd1|hd0|hd1
   reset [cold]
   type TEXT                 \n is Return, \\ a backslash
+  mouse DX DY [BUTTONS]     move the serial mouse (x right, y down);
+                            BUTTONS: 1 left, 2 middle, 4 right (sum them)
   help
 
 SOCKET is the emulator's --control PATH; it defaults to $EMU1616_CONTROL.

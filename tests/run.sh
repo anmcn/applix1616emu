@@ -112,6 +112,13 @@ else
     echo "skip control socket test ($ZIP or $ZIP13 not present)"
 fi
 
+# Serial mouse: packets for both protocols, moved through the control socket.
+if timeout 200 python3 tests/mouse_test.py "$EMU" "$T" >"$T/mouse.txt" 2>&1 && grep -qx ok "$T/mouse.txt"; then
+    echo "ok   serial mouse: Mouse Systems and Microsoft packets, split moves, buttons"
+else
+    echo "FAIL serial mouse: $(cat "$T/mouse.txt")"; exit 1
+fi
+
 # 6. Disk library tool (tools/disklib.py): import a collection into a scratch
 # library, then read files from an image and from a zip.
 COLL=software/microbee-mspp/Collection_A

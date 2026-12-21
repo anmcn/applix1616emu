@@ -81,6 +81,7 @@ Peripheral details:
 | `crtc6845.c` | 6845 | Registers 0 to 13; line length from R0 and frame length from R4, R5 and R9, so the vsync interrupt follows reprogrammed timing (about 50 Hz for the OS, 47 Hz for MGR's 960 x 512) |
 | `video.c` | Frame buffer to window | 320 and 640 modes and MGR's 1-bit mode, geometry and start address from the CRTC; border colour; page base from the video latch. See "Video modes and CRTC" |
 | `crt.c` | Monitor look (optional) | `--crt`: scan lines and beam blur, see "CRT look" |
+| `mouse.c` | Serial mouse | Mouse Systems or Microsoft packets on an SCC channel, see "Serial mouse" |
 | `kbd.c` | XT keyboard | SDL key to XT scan code; delivered through the VIA shift register |
 | `ncr5380.c` | NCR5380 | Register file at `FFDE00`, including the pseudo-DMA ports at `+$100` and `+$180`. Initiator-only |
 | `scsi_disk.c` | SCSI target | Raw image file; INQUIRY, TEST UNIT READY, REQUEST SENSE, READ/WRITE (6 and 10), READ CAPACITY, MODE SENSE |
@@ -162,7 +163,8 @@ are). This is probably close to what a real board with the PAL showed, and fits
 users' memory that one machine ran both MGR and SSEG. `--no-mgr-pal` gives the
 640 x 350 picture in colour.
 
-Running MGR from a hard disk image: MGR needs 64 KB of video RAM, set in the
+Running MGR from a hard disk image (more, and SSEG's commands and settings,
+in `docs/software-notes.md`): MGR needs 64 KB of video RAM, set in the
 boot device's `mrdrivers` (MGR supplies one as `/mgr/mrdrivers`); with the
 OS default of 32 KB it stops with "Incorrect video RAM space setting in
 MRDRIVERS". It reads `/usr/lib/environ` through the assigns in
@@ -170,6 +172,37 @@ MRDRIVERS". It reads `/usr/lib/environ` through the assigns in
 with a 4 MB 68010: `mgr -F /mgr/font-16/greek.fnt -c` shows the Bellcore
 screen and, after a key, the two shell windows from `.mgrc`. The mouse is
 not emulated.
+
+### Serial mouse
+
+MGR and SSEG both read a serial mouse, by default a three-button Mouse
+Systems ("PC Systems") mouse at 1200 baud with 8 data bits; both can use a
+two-button Microsoft mouse instead (MGR: `MICROSOFTMOUSE` in its `environ`
+file and `serial a .1200 7 7 0 0`; SSEG: its `MSOFTMOUSE` setting, with
+`MOUSEPORT` choosing the port). `--serial-a mouse` (or `--serial-b`) puts an
+emulated Mouse Systems mouse on that channel and `mouse:ms` a Microsoft one;
+the mouse is off unless asked for, because serial A is sometimes the console.
+
+- Mouse Systems packets are 5 bytes: `80` plus the buttons active low (left
+  4, middle 2, right 1), then two (dx, dy) pairs with y positive up.
+  Microsoft packets are 3 bytes of 7 bits, with the top bits of dx and dy in
+  the first byte and y positive down; the middle button is sent as both
+  buttons, which MGR reads as its third.
+- Host movement adds up until the SCC takes the next byte; a packet is built
+  only when the previous one has been read, so the 1616 sets the pace and no
+  movement is lost. Moves larger than 127 are split over packets. Nothing is
+  sent while the mouse is still.
+- In the window, a click captures the host mouse (the click itself is not
+  passed on), the window title says so, and Ctrl+Shift+F10 or losing focus
+  releases it. Movement is the host's raw relative motion; MGR's
+  `MOUSEXSCALE` and `MOUSEYSCALE` and SSEG's `MSPEED` set the sensitivity.
+- The control socket's `mouse DX DY [BUTTONS]` (x right, y down; buttons 1
+  left, 2 middle, 4 right) moves it without a window; `tests/mouse_test.py`
+  checks both protocols this way, reading what the 1616 takes from the SCC
+  out of `--log-io`.
+
+The line settings the program chooses (baud rate, data bits) are not
+checked; the bytes arrive at the SCC's fixed character time (`--baud`).
 
 ### CRT look
 

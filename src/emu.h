@@ -74,6 +74,14 @@ void serial_write(serial_backend *sb, u8 c);
 void serial_close(serial_backend *sb);
 const char *serial_describe(serial_backend *sb);
 
+/* ---- mouse.c: serial mouse (--serial-a mouse | mouse:ms) ---- */
+void mouse_attach(bool microsoft);
+bool mouse_attached(void);
+void mouse_move(int dx, int dy);  /* host convention: x right, y down */
+void mouse_set_buttons(int b);    /* bit 0 left, 1 middle, 2 right */
+int mouse_buttons(void);
+int mouse_read_byte(void);        /* next byte for the SCC, -1 if nothing */
+
 /* ---- crtc6845.c ---- */
 void crtc_reset(void);
 u8 crtc_read(int rs);

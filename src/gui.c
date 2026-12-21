@@ -18,6 +18,28 @@ static u32 *crt_px;
 static bool crt_shown;      /* crt_tex holds the current picture */
 static u32 *pixels;
 static int want_reset; /* 1 = warm (F11), 2 = power cycle (Ctrl+Shift+F11) */
+static bool grabbed;   /* the host mouse drives the serial mouse */
+
+/* Capture the host mouse for the serial mouse, or release it. */
+static void set_grab(bool on)
+{
+    grabbed = on;
+    SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);
+    if (!on) mouse_set_buttons(0);
+    SDL_SetWindowTitle(win, on ? "Applix 1616 (mouse captured: Ctrl+Shift+F10 releases it)" : "Applix 1616");
+}
+
+static void mouse_button(const SDL_MouseButtonEvent *m)
+{
+    if (!mouse_attached()) return;
+    if (!grabbed) {
+        if (m->state == SDL_PRESSED) set_grab(true); /* this click only captures the mouse */
+        return;
+    }
+    int bit = m->button == SDL_BUTTON_LEFT ? 1 : m->button == SDL_BUTTON_MIDDLE ? 2 : m->button == SDL_BUTTON_RIGHT ? 4 : 0;
+    int b = mouse_buttons();
+    mouse_set_buttons(m->state == SDL_PRESSED ? b | bit : b & ~bit);
+}
 static bool want_shot;
 
 enum { MAXW = 2048, MAXH = 1024 }; /* MGR modes reach 1440 wide and 512 high */
@@ -85,6 +107,11 @@ bool gui_init(void)
 
 static void key_event(const SDL_KeyboardEvent *k)
 {
+    bool ctrl_shift = (k->keysym.mod & KMOD_CTRL) && (k->keysym.mod & KMOD_SHIFT);
+    if (k->keysym.scancode == SDL_SCANCODE_F10 && ctrl_shift) { /* release the mouse; not passed on */
+        if (k->state == SDL_PRESSED && grabbed) set_grab(false);
+        return;
+    }
     if (k->state == SDL_PRESSED && !k->repeat) {
         if (k->keysym.scancode == SDL_SCANCODE_F11) {
             bool cold = (k->keysym.mod & KMOD_CTRL) && (k->keysym.mod & KMOD_SHIFT);
@@ -118,6 +145,9 @@ bool gui_frame(int *reset_req, bool *shot_req)
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) return false;
         if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) key_event(&e.key);
+        else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) mouse_button(&e.button);
+        else if (e.type == SDL_MOUSEMOTION && grabbed) mouse_move(e.motion.xrel, e.motion.yrel);
+        else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST && grabbed) set_grab(false);
     }
     *reset_req = want_reset;
     *shot_req = want_shot;

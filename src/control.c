@@ -22,6 +22,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -106,7 +107,7 @@ static bool run_command(struct client *c, char *line)
     while (rest && (*rest == ' ' || *rest == '\t')) rest++;
 
     if (!verb || !strcmp(verb, "help")) {
-        reply(c, "ok\nstatus\ninsert fd0|fd1|hd0|hd1 PATH\neject fd0|fd1|hd0|hd1\nreset [cold]\ntype TEXT\n");
+        reply(c, "ok\nstatus\ninsert fd0|fd1|hd0|hd1 PATH\neject fd0|fd1|hd0|hd1\nreset [cold]\ntype TEXT\nmouse DX DY [BUTTONS]\n");
     } else if (!strcmp(verb, "status")) {
         int n = snprintf(out, sizeof out, "ok\ntime: %.3f s\nkeys queued: %zu\n", (double)emu_now() / CPU_HZ,
                          emu_keys_queued());
@@ -131,6 +132,18 @@ static bool run_command(struct client *c, char *line)
         memcpy(t, text, n);
         t[n] = 0;
         reply(c, emu_type(t) ? "ok\n" : "error: keyboard buffer full\n");
+    } else if (!strcmp(verb, "mouse")) {
+        /* Movement (x right, y down) and optionally the buttons: bit 0 left, 1 middle, 2 right. */
+        char *dys = unit ? strtok(rest ? rest : "", " \t") : NULL, *bs = dys ? strtok(NULL, " \t") : NULL, *e1, *e2, *e3;
+        long dx = unit ? strtol(unit, &e1, 10) : 0, dy = dys ? strtol(dys, &e2, 10) : 0, b = bs ? strtol(bs, &e3, 10) : 0;
+        if (!mouse_attached()) { reply(c, "error: no mouse (start with --serial-a mouse)\n"); return true; }
+        if (!unit || !dys || *e1 || *e2 || (bs && (*e3 || b < 0 || b > 7))) {
+            reply(c, "error: mouse DX DY [BUTTONS 0-7]\n");
+            return true;
+        }
+        mouse_move((int)dx, (int)dy);
+        if (bs) mouse_set_buttons((int)b);
+        reply(c, "ok\n");
     } else if (!strcmp(verb, "reset")) {
         bool cold = unit && !strcmp(unit, "cold");
         if (unit && !cold) { reply(c, "error: reset takes \"cold\" or nothing\n"); return true; }

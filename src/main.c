@@ -194,6 +194,8 @@ static void usage(const char *a0)
             "  --control PATH              control socket for disk changes and resets (tools/emu1616ctl)\n"
             "  --dip HEX                   input port switch bits (default b0: run mode, console on video)\n"
             "  --serial-a SPEC --serial-b SPEC   null | stdio | pty | tcp:PORT | file:PATH\n"
+            "                              | mouse (Mouse Systems, MGR and SSEG) | mouse:ms (Microsoft);\n"
+            "                              click the window to capture the mouse, Ctrl+Shift+F10 releases it\n"
             "  --baud N                    serial character rate (0 = very fast)\n"
             "  --cycles N | --seconds S    stop after N CPU cycles / S emulated seconds\n"
             "  --headless                  no window (default: SDL window, paced to real time)\n"
