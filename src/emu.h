@@ -20,6 +20,7 @@ extern u32 g_line_cycles; /* CPU cycles per 15625 Hz scan line */
 /* ---- time (emu.c / main.c) ---- */
 u64 emu_now(void);           /* CPU cycles since power on */
 extern bool g_log_io;
+extern bool g_crt; /* --crt: show (and dump) the display through the CRT simulation */
 void emu_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void irq_update(void);
 
@@ -118,5 +119,14 @@ void gui_shutdown(void);
 /* Render the display into 32-bit 0x00RRGGBB pixels. Returns width/height. */
 int video_render(u32 *pixels, int max_w, int max_h, int *w, int *h);
 bool video_write_ppm(const char *path);
+/* The border colour as 0x00RRGGBB, from the video latch. */
+u32 video_border_rgb(void);
+
+/* ---- crt.c ---- */
+#define CRT_W 1280
+#define CRT_H 960
+/* Draw a w x h frame (row stride in pixels) and its border as a CRT would show it, into CRT_W x CRT_H
+ * pixels. Returns false, leaving out untouched, when nothing changed since the last call (unless force). */
+bool crt_render(const u32 *src, int stride, int w, int h, u32 border, u32 *out, bool force);
 
 #endif

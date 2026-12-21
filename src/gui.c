@@ -13,6 +13,9 @@
 static SDL_Window *win;
 static SDL_Renderer *ren;
 static SDL_Texture *tex;
+static SDL_Texture *crt_tex; /* CRT_W x CRT_H, scaled with linear filtering */
+static u32 *crt_px;
+static bool crt_shown;      /* crt_tex holds the current picture */
 static u32 *pixels;
 static int want_reset; /* 1 = warm (F11), 2 = power cycle (Ctrl+Shift+F11) */
 static bool want_shot;
@@ -73,6 +76,10 @@ bool gui_init(void)
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
     tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, MAXW, MAXH);
     pixels = calloc(MAXW * MAXH, sizeof *pixels);
+    crt_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, CRT_W, CRT_H);
+    if (crt_tex) SDL_SetTextureScaleMode(crt_tex, SDL_ScaleModeLinear);
+    crt_px = calloc(CRT_W * CRT_H, sizeof *crt_px);
+    if (!crt_tex || !crt_px) g_crt = false;
     return tex && pixels;
 }
 
@@ -84,7 +91,14 @@ static void key_event(const SDL_KeyboardEvent *k)
             want_reset = cold ? 2 : 1;
             return;
         }
-        if (k->keysym.scancode == SDL_SCANCODE_F12) { want_shot = true; return; }
+        if (k->keysym.scancode == SDL_SCANCODE_F12) {
+            if ((k->keysym.mod & KMOD_CTRL) && (k->keysym.mod & KMOD_SHIFT)) {
+                if (crt_tex && crt_px) g_crt = !g_crt; /* toggle the CRT look */
+                crt_shown = false;
+            } else
+                want_shot = true;
+            return;
+        }
     }
     if (k->keysym.scancode == SDL_SCANCODE_F11 || k->keysym.scancode == SDL_SCANCODE_F12) return;
     u8 c = (size_t)k->keysym.scancode < sizeof xt ? xt[k->keysym.scancode] : 0;
@@ -106,13 +120,19 @@ bool gui_frame(int *reset_req, bool *shot_req)
     want_shot = false;
 
     int w, h;
-    int border = g_vidlatch >> 4;
-    if (video_render(pixels, MAXW, MAXH, &w, &h) == 0) {
+    u32 border = video_border_rgb();
+    bool drawn = video_render(pixels, MAXW, MAXH, &w, &h) == 0;
+    if (drawn && g_crt) {
+        /* The CRT picture includes the border and fills the 4:3 screen. */
+        if (crt_render(pixels, MAXW, w, h, border, crt_px, !crt_shown)) SDL_UpdateTexture(crt_tex, NULL, crt_px, CRT_W * 4);
+        crt_shown = true;
+        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+        SDL_RenderClear(ren);
+        SDL_RenderCopy(ren, crt_tex, NULL, NULL);
+        SDL_RenderPresent(ren);
+    } else if (drawn) {
         SDL_UpdateTexture(tex, NULL, pixels, MAXW * 4);
-        int br = (border & 8 ? 0xAA : 0) + (border & 1 ? 0x55 : 0);
-        int bg = (border & 4 ? 0xAA : 0) + (border & 1 ? 0x55 : 0);
-        int bb = (border & 2 ? 0xAA : 0) + (border & 1 ? 0x55 : 0);
-        SDL_SetRenderDrawColor(ren, (Uint8)br, (Uint8)bg, (Uint8)bb, 255);
+        SDL_SetRenderDrawColor(ren, (Uint8)(border >> 16), (Uint8)(border >> 8), (Uint8)border, 255);
         SDL_RenderClear(ren);
         SDL_Rect src = { 0, 0, w, h };
         SDL_Rect dst = { 16, 12, VW - 32, VH - 24 }; /* small border all round */
@@ -124,6 +144,8 @@ bool gui_frame(int *reset_req, bool *shot_req)
 
 void gui_shutdown(void)
 {
+    if (crt_tex) SDL_DestroyTexture(crt_tex);
+    free(crt_px);
     if (tex) SDL_DestroyTexture(tex);
     if (ren) SDL_DestroyRenderer(ren);
     if (win) SDL_DestroyWindow(win);

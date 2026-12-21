@@ -80,6 +80,7 @@ Peripheral details:
 | `scc8530.c` | Z8530 | Both channels; channel to host via pty, TCP or stdio. Interrupt vector simulated by the OS, so no vector register is needed |
 | `crtc6845.c` | 6845 | Registers 0 to 13; supplies hsync/vsync timing and the vsync interrupt (about 50 Hz) |
 | `video.c` | Frame buffer to window | 320x200 at 16 colours or 640x200 at 4 of 16 colours through the palette; border colour; page base from the video latch |
+| `crt.c` | Monitor look (optional) | `--crt`: scan lines and beam blur, see "CRT look" |
 | `kbd.c` | XT keyboard | SDL key to XT scan code; delivered through the VIA shift register |
 | `ncr5380.c` | NCR5380 | Register file at `FFDE00`, including the pseudo-DMA ports at `+$100` and `+$180`. Initiator-only |
 | `scsi_disk.c` | SCSI target | Raw image file; INQUIRY, TEST UNIT READY, REQUEST SENSE, READ/WRITE (6 and 10), READ CAPACITY, MODE SENSE |
@@ -102,6 +103,30 @@ main loop paces to real time using SDL ticks, with an option to run unthrottled.
   SCSI target using small generated images.
 - A scripted boot test: run for N cycles, check that the console banner text
   appears on the serial channel or in a captured frame.
+
+### CRT look
+
+`--crt` (or Ctrl+Shift+F12 in the window) draws the display as a 15 kHz
+monitor shows it, in `src/crt.c`. Each scan line is a horizontal beam with a
+Gaussian profile whose width grows with brightness (sigma 0.16 of the line
+spacing at black, 0.28 at full brightness), so the gaps between lines show in
+dark and mid tones and close up in bright ones. Each line keeps its energy
+whatever its width. Along the line the beam blurs neighbouring pixels (sigma
+0.75 of an output column), which softens 640-mode pixels more than 320-mode
+ones, as on a real tube. The sums are done in linear light (gamma 2.2) and
+converted back. The border is part of the picture, so it gets scan lines
+too.
+
+The result is always 1280 x 960 (4:3) and is scaled to the window with linear
+filtering. A changed frame takes about 8 ms (640 x 200, one core); an
+unchanged frame is detected and costs nothing, and the emulation itself uses
+about 1% of a core, so this fits in the 20 ms frame time. With `--crt`,
+`--dump-fb`, `--dump-fb-at` and F12 write the simulated 1280 x 960 picture;
+without it they write the exact frame, which is what the tests compare.
+
+Not modelled: curvature, a shadow mask or aperture grille, phosphor
+persistence and glow. The tuning was judged by eye, not against a real 1616
+monitor (open item 7).
 
 ### SCSI boot path
 
@@ -256,7 +281,8 @@ Built and tested (`make test`):
 - Phase 2: SDL window (4:3, border colour from the video latch), XT keyboard
   through the VIA shift register, F11 warm reset (the reset button),
   Ctrl+Shift+F11 power cycle (level 0 start), F12 screenshot. `--headless`
-  runs without a window.
+  runs without a window. `--crt` (Ctrl+Shift+F12 toggles it) adds scan lines
+  and beam blur.
 
 Findings that differ from, or are missing in, the hardware manual:
 
@@ -364,3 +390,6 @@ the memory board driver can be loaded from a floppy's `mrdrivers`.
    disks or use the card's serial port would need it. It needs a Z80 core, the
    SSDCC ROM (available in `docs/programmables`), a WD1772, the Z80-side 5380
    and a Z8530 for its serial ports. Not estimated yet.
+7. **CRT look.** The `--crt` beam widths and blur were set by eye. Photos of
+   a 1616 on its usual monitor would show whether the scan lines should be
+   stronger or weaker, and whether the colours were RGB-sharp or softer.

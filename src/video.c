@@ -49,19 +49,36 @@ int video_render(u32 *px, int max_w, int max_h, int *w, int *h)
     return 0;
 }
 
+u32 video_border_rgb(void)
+{
+    int border = g_vidlatch >> 4;
+    u32 r = (border & 8 ? 0xAA : 0) + (border & 1 ? 0x55 : 0);
+    u32 g = (border & 4 ? 0xAA : 0) + (border & 1 ? 0x55 : 0);
+    u32 b = (border & 2 ? 0xAA : 0) + (border & 1 ? 0x55 : 0);
+    return r << 16 | g << 8 | b;
+}
+
 bool video_write_ppm(const char *path)
 {
     enum { MW = 1024, MH = 512 };
     u32 *px = calloc(MW * MH, sizeof *px);
-    int w, h;
+    int w, h, stride = MW;
     if (!px || video_render(px, MW, MH, &w, &h) < 0) { free(px); return false; }
+    if (g_crt) {
+        /* The simulated picture, border included, replaces the exact one. */
+        u32 *c = malloc(CRT_W * CRT_H * sizeof *c);
+        if (!c) { free(px); return false; }
+        crt_render(px, MW, w, h, video_border_rgb(), c, true);
+        free(px);
+        px = c;
+        w = stride = CRT_W, h = CRT_H;
+    }
     FILE *f = fopen(path, "wb");
     if (!f) { free(px); return false; }
-    /* Double each line so the 4:3 aspect is closer to a real monitor in 640 mode? Keep it exact. */
     fprintf(f, "P6\n%d %d\n255\n", w, h);
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
-            u32 p = px[y * MW + x];
+            u32 p = px[y * stride + x];
             fputc((p >> 16) & 255, f);
             fputc((p >> 8) & 255, f);
             fputc(p & 255, f);
