@@ -55,6 +55,9 @@ built-in ROM's, so the other ROM must behave the same.
     ./build/emu1616 --fd0 disk.img --hd0 hdd.img
     ./build/emu1616 --scsi 0=drive.img    # whole drive: /h0 and /s0
 
+`--smartwatch` fits the Dallas SmartWatch clock many 1616s had, set to the
+host's time, so boot disks that run `swget` start with the right date.
+
 `./build/emu1616 --help` lists every option. Disk images are written in place,
 so keep copies of the ones you care about or make them read only.
 

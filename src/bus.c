@@ -242,14 +242,25 @@ static inline bool berr_unmapped(u32 a, int write)
     return true;
 }
 
+/* A ROM read. With the SmartWatch fitted, every cycle that selects the low
+ * ROM (odd addresses, and word reads) is also an access to the chip. */
+static inline u8 rom_byte(u32 a)
+{
+    if (g_smartwatch && (a & 1)) {
+        int v = smartwatch_access(a);
+        if (v >= 0) return (u8)v;
+    }
+    return rom[a & (ROM_SIZE - 1)];
+}
+
 static inline u8 read_byte(u32 a)
 {
     a &= 0xFFFFFF;
-    if (overlay) return rom[a & (ROM_SIZE - 1)];
+    if (overlay) return rom_byte(a);
     u8 *p = ram_at(a);
     if (p) return *p;
     switch (a >> 20) {
-    case 5: return rom[a & (ROM_SIZE - 1)];
+    case 5: return rom_byte(a);
     case 6:
     case 7: {
         u8 v;
@@ -304,7 +315,7 @@ unsigned int m68k_read_memory_16(unsigned int a)
     a &= 0xFFFFFF;
     u8 *p;
     if (!overlay && (p = ram_at(a)) != NULL) return (p[0] << 8) | p[1];
-    if (overlay || (a >> 20) == 5) return (rom[a & (ROM_SIZE - 1)] << 8) | rom[(a + 1) & (ROM_SIZE - 1)];
+    if (overlay || (a >> 20) == 5) return (rom[a & (ROM_SIZE - 1)] << 8) | rom_byte(a + 1);
     if ((a >> 20) == 6 || (a >> 20) == 7 || (a >= SSDCC_LO && ssdcc_present()) || ncr_at(a)) {
         u8 hi = read_byte(a), lo = read_byte(a + 1);
         return (hi << 8) | lo;

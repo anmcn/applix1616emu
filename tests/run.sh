@@ -149,6 +149,21 @@ if [ -f "$ZIP" ] && command -v unzip >/dev/null; then
         --dump-fb "$T/wild.ppm" 2>/dev/null
     check_screen wild "$T/wild.ppm" 0 "wildcards"
     echo "ok   shell wildcard expansion on /f0"
+    # SmartWatch (--smartwatch-time): the boot disk reads it at start-up;
+    # swset from disk a070 writes it and swget reads it back after setdate
+    # changed the system clock. Years in the 1990s, which every ROM shows.
+    A070=$SW/disks/a070-smart-watch-support-files.raw
+    if [ -f "$A070" ]; then
+        cp "$A070" "$T/a070.raw"; chmod 444 "$T/a070.raw"
+        K='date\nsetdate .98 .6 .15 .10 .20 .30\n/f1/swset\nsetdate .88 .1 .1 .0 .0 .0\n/f1/swget\ndate\n'
+        timeout 200 $EMU --headless --ram-exp 1 --fd0 "$IMG" --fd1 "$T/a070.raw" \
+            --smartwatch-time "1997-03-04 05:06:07" --seconds 50 --keys-at 35 --keys "$K" \
+            --dump-fb "$T/smartwatch.ppm" 2>/dev/null
+        check_screen smartwatch "$T/smartwatch.ppm" 0 "smartwatch"
+        echo "ok   SmartWatch: read at boot, swset and swget"
+    else
+        echo "skip SmartWatch test ($A070 not present)"
+    fi
 else
     echo "skip SSDCC floppy tests ($ZIP not present)"
 fi

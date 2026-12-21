@@ -318,6 +318,34 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
 - Not modelled: arbitration, reselection, target mode, the 5380 interrupt and
   parity, transfer time, and disk changes through the control socket.
 
+### SmartWatch
+
+Many owners fitted a Dallas DS1216E SmartWatch/ROM, a clock chip with its
+own battery in a socket under the low ROM (U26L). Jeremy Fitzhardinge's
+programs on disk a070 use it: `swget` reads it into the system clock and
+`swset` writes the system clock to it, and boot disks run `swget` from
+their start-up files. `--smartwatch` fits one, set to the host's local
+time; `--smartwatch-time "YYYY-MM-DD HH:MM:SS"` starts it at a given time
+instead, for tests (`src/smartwatch.c`).
+
+- The chip sees the ROM's address lines, not the CPU's: CPU A1 is its A0,
+  the data bit being written, and CPU A3 is its A2, low for a write and
+  high for a read. So every ROM read that selects U26L (an odd byte, or any
+  word or long read) is a chip access; `swget` writes bits by reading
+  `$508001` or `$508003` and reads them from `$508009`.
+- While idle, each write is compared with the 64-bit key `C5 3A A3 5C C5 3A
+  A3 5C`, bit 0 first. A wrong bit aborts the match and a read restarts it,
+  so the ROM reads of normal running never wake it. After the key, the next
+  64 accesses read or write the eight BCD registers (hundredths, seconds,
+  minutes, hours with the 12 hour and PM bits, day of week with the reset
+  and oscillator bits, date, month, year), bit 0 of the first register
+  first. During those accesses the ROM is off and the chip drives D0; the
+  emulator returns 0 in the other bits.
+- The time is latched when a read-out starts, and advances with emulated
+  time. A write sets the clock (the year's two digits as 2000 to 2079 below
+  80). Nothing is kept after the emulator exits, so `swset` lasts for the
+  run.
+
 ### SSDCC disk controller
 
 The SSDCC (the 1617 disk co-processor card) is emulated at its command level

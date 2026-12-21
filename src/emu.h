@@ -26,6 +26,11 @@ extern int g_crt_blur; /* CRT blur level: 0 soft (default), 1 sharp (--crt-blur,
 void emu_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void irq_update(void);
 
+/* ---- smartwatch.c: DS1216E clock under the low ROM ---- */
+extern bool g_smartwatch; /* fitted */
+bool smartwatch_fit(const char *when); /* NULL: host local time; else "YYYY-MM-DD HH:MM:SS" */
+int smartwatch_access(u32 addr);       /* a ROM read cycle on U26L: -1, or the bit the chip drives */
+
 /* ---- bus.c ---- */
 void bus_init(int expansion_mb);
 bool bus_load_rom(const char *high_path, const char *low_path);

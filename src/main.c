@@ -189,6 +189,9 @@ static void usage(const char *a0)
             "                              (see docs/68010-scheduler-frame.md)\n"
             "  --mhz N                     override the clock\n"
             "  --ram-exp N                 expansion RAM in MB (0-4, default 4; 0 = unexpanded 1616)\n"
+            "  --smartwatch                fit a Dallas SmartWatch clock under the low ROM, set to the host's\n"
+            "                              local time (disk a070: swget reads it, swset sets it)\n"
+            "  --smartwatch-time \"Y-M-D H:M:S\"  the same, starting at the given time (1980 to 2079)\n"
             "  --fd0 IMG --fd1 IMG         floppy images for the SSDCC card (/f0, /f1; 1 KB blocks)\n"
             "  --hd0 IMG --hd1 IMG         SCSI disk images behind the SSDCC (/h0, /h1)\n"
             "                              images are written in place; make them read only to protect them\n"
@@ -272,6 +275,13 @@ int main(int argc, char **argv)
         else if (OPT("--rom-h")) roh = n;
         else if (OPT("--rom-l")) rol = n;
         else if (OPT("--ram-exp")) expmb = atoi(n);
+        else if (!strcmp(a, "--smartwatch")) smartwatch_fit(NULL);
+        else if (OPT("--smartwatch-time")) {
+            if (!smartwatch_fit(n)) {
+                fprintf(stderr, "--smartwatch-time takes \"YYYY-MM-DD HH:MM:SS\", 1980 to 2079\n");
+                return 2;
+            }
+        }
         else if (OPT("--fd0")) disk[0] = n;
         else if (OPT("--fd1")) disk[1] = n;
         else if (OPT("--hd0")) disk[2] = n;
