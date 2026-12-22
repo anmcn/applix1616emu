@@ -221,6 +221,29 @@ else
     echo "skip disk library test ($COLL not present)"
 fi
 
+# disklib mkfs: build a file system from a host tree (nested directories, an
+# empty file, a file needing two block-map blocks) and read every file back.
+python3 - "$T/mkfs" <<'PY'
+import os, sys
+r = sys.argv[1]
+os.makedirs(f"{r}/Sub/Deeper")
+open(f"{r}/empty", "wb").close()
+open(f"{r}/Sub/small.txt", "wb").write(b"hello\n")
+open(f"{r}/Sub/Deeper/big.bin", "wb").write(bytes(i * 7 % 251 for i in range(600 * 1024 + 5)))
+for i in range(40):
+    open(f"{r}/f{i:02d}", "wb").write(bytes([i]) * (i * 100))
+PY
+python3 tools/disklib.py mkfs "$T/mkfs.img" "$T/mkfs" --blocks 2000 --name test >/dev/null \
+    || { echo "FAIL disklib mkfs"; exit 1; }
+python3 tools/disklib.py check "$T/mkfs.img" >/dev/null || { echo "FAIL disklib mkfs: check"; exit 1; }
+python3 tools/disklib.py get "$T/mkfs.img" / "$T/mkfs.out" >/dev/null || { echo "FAIL disklib mkfs: get"; exit 1; }
+(cd "$T/mkfs" && find . -type f | sort | while read -r f; do
+    u=$(echo "$f" | tr a-z A-Z); cmp -s "$f" "$T/mkfs.out/$u" || echo "$f"; done) | grep -q . \
+    && { echo "FAIL disklib mkfs: files differ"; exit 1; }
+python3 tools/disklib.py mkfs "$T/mkfs2.img" "$T/mkfs" --blocks 600 >/dev/null 2>&1 \
+    && { echo "FAIL disklib mkfs: overfull image accepted"; exit 1; }
+echo "ok   disk library: mkfs from a host tree, read back"
+
 # 7. Memory board SCSI (docs/emulator-design.md, "Memory board SCSI"): build a
 # two-partition drive with disklib mkscsi, install the scsidvr MRD from the A86
 # support disk as the boot floppy's mrdrivers, then copy a file /s1 -> /s0 -> /s1

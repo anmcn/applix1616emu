@@ -19,6 +19,9 @@ running the emulator. Python 3 standard library only.
   disklib.py check IMAGE...                read every file; report damage
   disklib.py parts DRIVE                   partition table of a SCSI drive image
   disklib.py mkscsi OUT FSIMAGE...         build a SCSI drive image, one partition each
+  disklib.py mkfs OUT DIR [--blocks N] [--name VOL]
+      build a 1616/OS file system image of N 1 KB blocks (default 800, a
+      floppy) holding the host directory tree DIR; names are upper-cased
 
 IMAGE is a library ID (a01, b004, sw12), a .raw file, or a .zip holding one.
 IMAGE@N is partition N of a whole-drive SCSI image (the memory board's /sN).
@@ -50,6 +53,7 @@ import shutil
 import stat
 import struct
 import sys
+import time
 import zipfile
 
 BLK = 1024
@@ -529,10 +533,101 @@ def cmd_mkscsi(args):
     print(out)
     return 0
 
+def build_fs(src, nblocks, volume, mtime=None):
+    """A 1616/OS file system holding the tree at host directory src, laid out as
+    the OS lays out a floppy: root block, bitmap, boot block (unused), root
+    directory, then each directory's blocks followed by its files, every file
+    as its block-map blocks and then its data in one contiguous run. File names
+    are upper-cased, as the OS stores them. mtime, if given, replaces every
+    file's date (for reproducible images)."""
+    if not 8 <= nblocks <= 65535:
+        raise FsError("mkfs: 8 to 65535 blocks")
+    img = bytearray(nblocks * BLK)
+    nbitmap = (nblocks + 8 * BLK - 1) // (8 * BLK)
+    nxt = [nbitmap + 2]  # block 0 root, then the bitmap, then the boot block
+
+    def alloc(n):
+        start = nxt[0]
+        nxt[0] += n
+        if nxt[0] > nblocks:
+            raise FsError(f"mkfs: {src} does not fit in {nblocks} blocks")
+        return start
+
+    def stamp(path):
+        t = time.localtime(mtime if mtime is not None else os.stat(path).st_mtime)
+        return bytes([t.tm_year % 100, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, 0, 0])
+
+    def entry(name, date, size, statbits, bmb):
+        return struct.pack(">32s8sHIiHHH4H", name.encode("latin-1"), date, 0, 0, size, statbits, bmb, 0, 0, 0, 0, 0)
+
+    def put_dir(path, start):
+        names = sorted(os.listdir(path))
+        seen = {}
+        for n in names:
+            u = n.upper()
+            if len(u.encode("latin-1", "replace")) > 31 or "/" in u:
+                raise FsError(f"mkfs: {os.path.join(path, n)}: names are at most 31 characters")
+            if u in seen:
+                raise FsError(f"mkfs: {path}: {seen[u]} and {n} are the same name on 1616/OS")
+            seen[u] = n
+        raw = bytearray()
+        for n in names:
+            p = os.path.join(path, n)
+            if os.path.isdir(p):
+                nd = dir_blocks(p)
+                s = alloc(nd)
+                raw += entry(n.upper(), stamp(p), nd, DIRECTORY, s)
+                put_dir(p, s)
+            else:
+                with open(p, "rb") as f:
+                    data = f.read()
+                nb = (len(data) + BLK - 1) // BLK
+                bmb = 0
+                if nb:
+                    nmap = (nb - 1) // 512 + 1
+                    bmb = alloc(nmap)
+                    first = alloc(nb)
+                    table = struct.pack(f">{nb}H", *range(first, first + nb))
+                    img[bmb * BLK:bmb * BLK + len(table)] = table
+                    img[first * BLK:first * BLK + len(data)] = data
+                raw += entry(n.upper(), stamp(p), len(data), 0, bmb)
+        img[start * BLK:start * BLK + len(raw)] = raw
+
+    def dir_blocks(path):
+        return max(4, (len(os.listdir(path)) * DIRENT + BLK - 1) // BLK)
+
+    nroot = dir_blocks(src)
+    rootstart = alloc(nroot)
+    special = int.from_bytes(hashlib.sha256(f"{volume}{nblocks}".encode()).digest()[:4], "big")
+    img[0:18] = struct.pack(">7HI", nblocks, 0x47, 1, rootstart, nroot, 0, 0, special)
+    img[18:18 + DIRENT] = entry("/" + volume.upper(), stamp(src), nroot, DIRECTORY, rootstart)
+    put_dir(src, rootstart)
+    for b in range(nxt[0]):
+        img[BLK + b // 8] |= 0x80 >> (b & 7)
+    for b in range(nblocks, nbitmap * 8 * BLK):  # past the end: never free
+        img[BLK + b // 8] |= 0x80 >> (b & 7)
+    return img, nxt[0]
+
+
+def cmd_mkfs(args):
+    out, src = args["pos"][0], args["pos"][1]
+    if os.path.exists(out):
+        raise FsError(f"{out} exists; not overwritten")
+    if not os.path.isdir(src):
+        raise FsError(f"{src}: not a directory")
+    nblocks = int(args["blocks"] or 800)
+    volume = args["name"] or os.path.basename(os.path.normpath(src))
+    img, used = build_fs(src, nblocks, volume)
+    Disk(bytes(img), out)  # reads back as a file system
+    with open(out, "wb") as f:
+        f.write(img)
+    print(f"{out}: {nblocks} blocks, {used} used")
+    return 0
+
 
 COMMANDS = {"import": (cmd_import, 1), "list": (cmd_list, 0), "path": (cmd_path, 1), "work": (cmd_work, 1),
             "ls": (cmd_ls, 1), "find": (cmd_find, 1), "get": (cmd_get, 2), "check": (cmd_check, 1),
-            "parts": (cmd_parts, 1), "mkscsi": (cmd_mkscsi, 2)}
+            "parts": (cmd_parts, 1), "mkscsi": (cmd_mkscsi, 2), "mkfs": (cmd_mkfs, 2)}
 
 
 def main(argv):
@@ -540,13 +635,15 @@ def main(argv):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     fn, need = COMMANDS[argv[1]]
-    args = {"pos": [], "lib": None, "prefix": [], "R": False}
+    args = {"pos": [], "lib": None, "prefix": [], "R": False, "blocks": None, "name": None}
     it = iter(argv[2:])
     for a in it:
         if a == "--lib":
             args["lib"] = next(it, None)
         elif a == "--prefix":
             args["prefix"].append(next(it, ""))
+        elif a in ("--blocks", "--name"):
+            args[a[2:]] = next(it, None)
         elif a == "-R":
             args["R"] = True
         else:
