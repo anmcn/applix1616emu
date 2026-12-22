@@ -353,6 +353,15 @@ static int check_unit(int n, u32 block)
     return E_OK;
 }
 
+/* The command level has no latch: the card's LED and a floppy's own LED are
+ * lit for a nominal 25 ms for each block command. */
+static void block_leds(int n)
+{
+    u64 t = emu_now(), len = g_cpu_hz / 40;
+    led_pulse(LED_CARD, t, len);
+    if (n < 2) led_pulse(LED_F0 + n, t, len);
+}
+
 static void do_read(int n, u32 block)
 {
     int ec = check_unit(n, block);
@@ -364,6 +373,7 @@ static void do_read(int n, u32 block)
             ec = E_NOTFOUND;
     } else if (ec == E_OK && pread(im->fd, buf, BLK, (off_t)block * BLK) != BLK)
         ec = E_NOTFOUND;
+    block_leds(n);
     if (g_log_io) emu_log("SSDCC read unit %d block %u -> %d", n, block, ec);
     raise_irq();
     out_byte((u8)ec);
@@ -384,6 +394,7 @@ static void do_write(int n, u32 block)
             ec = E_WPROT;
     } else if (ec == E_OK && pwrite(im->fd, wbuf, BLK, (off_t)block * BLK) != BLK)
         ec = E_WPROT;
+    block_leds(n);
     if (g_log_io) emu_log("SSDCC write unit %d block %u -> %d", n, block, ec);
     if (ec == E_OK) units[n].writes++;
     raise_irq();

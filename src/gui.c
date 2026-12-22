@@ -11,6 +11,12 @@
 
 #define VW 640
 #define VH 480 /* the monitor is 4:3 whatever the pixel mode */
+#define LEDH 20 /* height of the LED band (--leds) above the picture */
+
+void ledband_draw(SDL_Renderer *r, int w, int h, int settings_button);
+void ledband_gear_rect(int w, int h, SDL_Rect *rc);
+static int band;      /* LEDH with --leds, else 0 */
+static bool gear_hot; /* the pointer is over the band's settings button */
 
 static SDL_Window *win;
 static SDL_Renderer *ren;
@@ -91,15 +97,16 @@ bool gui_init(void)
         fprintf(stderr, "SDL: %s (running without a window)\n", SDL_GetError());
         return false;
     }
-    win = SDL_CreateWindow("Applix 1616", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, VW * 3 / 2, VH * 3 / 2,
-                           SDL_WINDOW_RESIZABLE);
+    band = g_cfg.leds ? LEDH : 0;
+    win = SDL_CreateWindow("Applix 1616", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, VW * 3 / 2,
+                           (VH + band) * 3 / 2, SDL_WINDOW_RESIZABLE);
     ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
     if (win && !ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!ren) {
         fprintf(stderr, "SDL: %s (running without a window)\n", SDL_GetError());
         return false;
     }
-    SDL_RenderSetLogicalSize(ren, VW, VH);
+    SDL_RenderSetLogicalSize(ren, VW, VH + band);
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
     tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, MAXW, MAXH);
     pixels = calloc(MAXW * MAXH, sizeof *pixels);
@@ -174,9 +181,24 @@ bool gui_frame(int *reset_req, bool *shot_req)
             if (panel_input) panel_event(&e);
             continue;
         }
+        if (band && panel_ok && !grabbed && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN)) {
+            /* The band's settings button: a click opens the panel instead of capturing the mouse.
+             * SDL gives the pointer in logical coordinates (SDL_RenderSetLogicalSize). */
+            int px = e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x;
+            int py = e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y;
+            SDL_Rect g;
+            ledband_gear_rect(VW, band, &g);
+            gear_hot = px >= g.x && px < g.x + g.w && py >= g.y && py < g.y + g.h;
+            if (gear_hot && e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+                gui_panel(true);
+                gear_hot = false;
+                continue;
+            }
+        }
         if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) mouse_button(&e.button);
         else if (e.type == SDL_MOUSEMOTION && grabbed) mouse_move(e.motion.xrel, e.motion.yrel);
         else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST && grabbed) set_grab(false);
+        else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_LEAVE) gear_hot = false;
     }
     *reset_req = want_reset;
     *shot_req = want_shot;
@@ -192,7 +214,9 @@ bool gui_frame(int *reset_req, bool *shot_req)
         crt_shown = true;
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
-        SDL_RenderCopy(ren, crt_tex, NULL, NULL);
+        SDL_Rect pic = { 0, band, VW, VH };
+        SDL_RenderCopy(ren, crt_tex, NULL, &pic);
+        if (band) ledband_draw(ren, VW, band, panel_ok ? 1 + gear_hot : 0);
         if (panel_shown && !panel_draw()) panel_shown = false;
         SDL_RenderPresent(ren);
     } else if (drawn) {
@@ -200,8 +224,9 @@ bool gui_frame(int *reset_req, bool *shot_req)
         SDL_SetRenderDrawColor(ren, (Uint8)(border >> 16), (Uint8)(border >> 8), (Uint8)border, 255);
         SDL_RenderClear(ren);
         SDL_Rect src = { 0, 0, w, h };
-        SDL_Rect dst = { 16, 12, VW - 32, VH - 24 }; /* small border all round */
+        SDL_Rect dst = { 16, band + 12, VW - 32, VH - 24 }; /* small border all round */
         SDL_RenderCopy(ren, tex, &src, &dst);
+        if (band) ledband_draw(ren, VW, band, panel_ok ? 1 + gear_hot : 0);
         if (panel_shown && !panel_draw()) panel_shown = false;
         SDL_RenderPresent(ren);
     }

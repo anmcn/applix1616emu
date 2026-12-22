@@ -119,8 +119,10 @@ int bus_patch_enterproc(void)
 void bus_reset(void)
 {
     overlay = true;
+    led_reset(emu_now());
     ssdcc_reset();
     g_vidlatch = g_centlatch = g_daclatch = g_amuxlatch = 0;
+    led_set(LED_STATUS, !(g_amuxlatch & 8), emu_now()); /* LED1 is active low */
     memset(g_palette, 0, sizeof g_palette);
 }
 
@@ -183,7 +185,7 @@ static void io_write8(u32 a, u8 v)
             case 0: g_centlatch = v; break;
             case 1: g_daclatch = v; audio_dac(v); break;
             case 2: g_vidlatch = v; break;
-            default: g_amuxlatch = v; audio_mux(v); break;
+            default: g_amuxlatch = v; audio_mux(v); led_set(LED_STATUS, !(v & 8), emu_now()); break;
             }
         } else { /* palette entries 0-3 at 600000/20/40/60, upper lane */
             g_palette[(a >> 5) & 3] = v & 15;

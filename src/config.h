@@ -51,7 +51,7 @@ typedef struct emu_config {
     /* display */
     int crt_blur;        /* -1 = sharp in a window, off headless; 0 off, 1 sharp, 2 soft */
     /* host */
-    int headless, realtime, audio, panel;
+    int headless, realtime, audio, panel, leds;
     char *control, *wav;
 } emu_config;
 

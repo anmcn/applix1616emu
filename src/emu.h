@@ -148,6 +148,17 @@ void ssdcc_z80_report(void);
 int ssdcc_floppy(int unit, bool *ro, u32 *nblocks); /* floppy image fd, or -1 */
 bool ssdcc_floppy_ds80(int unit);                   /* the image is a Microbee DS80 disk */
 
+/* LEDs (leds.c): times are 68000 cycles. The band is drawn by ledband.c. */
+enum { LED_POWER, LED_STATUS, LED_CARD, LED_F0, LED_F1, NLEDS };
+void led_reset(u64 now);
+void led_set(int led, bool on, u64 t);
+void led_pulse(int led, u64 t, u64 len); /* on for len cycles from t */
+float led_level(int led, u64 now);       /* brightness 0 to 1, sampled once per frame */
+bool led_is_on(int led, u64 now);
+u32 led_edges(int led);
+bool led_fitted(int led);
+const char *led_name(int led);
+
 /* ---- wd1772.c: the card's floppy controller and drives (Z80 level) ---- */
 u8 wd_read(int reg, u64 z80_cycles);
 void wd_write(int reg, u8 v, u64 z80_cycles);

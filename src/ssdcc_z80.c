@@ -125,6 +125,15 @@ static uint8_t port_in(z80 *z, uint8_t p)
     return v;
 }
 
+/* The card's LED and the drives' LEDs follow the latch (leds.c). */
+static void card_leds(u8 v)
+{
+    u64 t = zclock() * g_cpu_hz / Z80_HZ; /* in 68000 cycles */
+    led_set(LED_CARD, v & 0x10, t);
+    led_set(LED_F0, v & 0x04, t);
+    led_set(LED_F1, v & 0x08, t);
+}
+
 static void port_out(z80 *z, uint8_t p, uint8_t v)
 {
     port_log[p]++;
@@ -135,7 +144,11 @@ static void port_out(z80 *z, uint8_t p, uint8_t v)
     if (p >= 0x20) { ncr_card_write(p & 7, v); return; }
     switch (p >> 3) {
     case 0: break;
-    case 1: latch = v; wd_latch(v, zclock()); break;
+    case 1:
+        latch = v;
+        wd_latch(v, zclock());
+        card_leds(v);
+        break;
     case 2: eirq = !(v & 1); break;
     case 3: to_68k = v; to_68k_full = true; zcmdflag = (p & 4) != 0; break;
     }
@@ -195,6 +208,7 @@ static void z80_reset(void)
     cpu.port_in = port_in;
     cpu.port_out = port_out;
     latch = 0;
+    card_leds(0);
     to_z80_full = to_68k_full = cmdflag = zcmdflag = eirq = false;
     wd_reset();
     ncr_card_reset();

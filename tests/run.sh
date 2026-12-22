@@ -542,3 +542,33 @@ if [ -f rom/ssdcromv.22 ] && [ -n "$A52" ] && [ -n "$SW11" ]; then
 else
     echo "skip ZRDOS (rom/ssdcromv.22, a052 or sw11 not present)"
 fi
+
+# 11. LEDs (docs/emulator-design.md, "LEDs"): the control socket's "leds" reads
+#     the states without a window. LED1 follows bit 3 of the multiplexer latch,
+#     active low (written from the monitor); a block command at the command
+#     level lights the card's LED and the drive's.
+if [ -n "$A01" ]; then
+    cp "$A01" "$T/led.raw" && chmod 644 "$T/led.raw"
+    timeout 100 $EMU --headless --fd0 "$T/led.raw" --control "$T/led.ctl" --seconds 100000 2>/dev/null &
+    EPID=$!
+    for _ in $(seq 50); do [ -S "$T/led.ctl" ] && break; sleep 0.1; done
+    C="tools/emu1616ctl -s $T/led.ctl"
+    led() { $C leds | awk -v n="$1" '$1 == n {print $2, $3}'; }
+    sleep 4
+    rc=0
+    [ "$(led power | cut -d' ' -f1)" = on ] || rc=1
+    [ "$(led led1 | cut -d' ' -f1)" = off ] || rc=2
+    $C type 'mwb 600181 f7\n' >/dev/null; sleep 2
+    [ "$(led led1 | cut -d' ' -f1)" = on ] || rc=3
+    $C type 'mwb 600181 ff\n' >/dev/null; sleep 2
+    [ "$(led led1 | cut -d' ' -f1)" = off ] || rc=4
+    before=$(led f0 | cut -d' ' -f2)
+    $C type 'dir /f0\n' >/dev/null; sleep 4
+    [ "$(led f0 | cut -d' ' -f2)" -gt "$before" ] && [ "$(led ssdcc | cut -d' ' -f2)" -gt 0 ] || rc=5
+    kill $EPID 2>/dev/null || true
+    wait $EPID 2>/dev/null || true
+    [ "$rc" -eq 0 ] || { echo "FAIL LEDs: control socket leds (step $rc)"; exit 1; }
+    echo "ok   LEDs: power on, LED1 follows the multiplexer latch, a block command lights the card and F0"
+else
+    echo "skip LEDs (A01 not present)"
+fi

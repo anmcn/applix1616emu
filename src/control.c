@@ -119,7 +119,7 @@ static bool run_command(struct client *c, char *line)
 
     if (!verb || !strcmp(verb, "help")) {
         reply(c, "ok\nstatus\ninsert fd0|fd1 PATH\neject fd0|fd1\nreset [cold]\ntype TEXT\n"
-                 "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\nget [KEY]\nset KEY VALUE\nsave PATH\npanel open|close\n");
+                 "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\nget [KEY]\nset KEY VALUE\nsave PATH\npanel open|close\nleds\n");
     } else if (!strcmp(verb, "status")) {
         int n = snprintf(out, sizeof out, "ok\ntime: %.3f s\nkeys queued: %zu\n", (double)emu_now() / CPU_HZ,
                          emu_keys_queued());
@@ -198,6 +198,13 @@ static bool run_command(struct client *c, char *line)
         if (!*p) { reply(c, "error: save PATH\n"); return true; }
         bool ok = config_save(&g_next, p, msg, sizeof msg);
         snprintf(out, sizeof out, ok ? "ok\nsettings written to %.900s\n" : "error: %s\n", ok ? p : msg);
+        reply(c, out);
+    } else if (!strcmp(verb, "leds")) {
+        int n = snprintf(out, sizeof out, "ok\n");
+        for (int i = 0; i < NLEDS; i++)
+            if (led_fitted(i))
+                n += snprintf(out + n, sizeof out - (size_t)n, "%s %s %u\n", led_name(i),
+                              led_is_on(i, emu_now()) ? "on" : "off", led_edges(i));
         reply(c, out);
     } else if (!strcmp(verb, "panel")) {
         bool open = unit && !strcmp(unit, "open");

@@ -300,6 +300,47 @@ Not modelled: curvature, a shadow mask or aperture grille, phosphor
 persistence and glow. The tuning was judged by eye, not against a real 1616
 monitor (open item 7).
 
+### LEDs
+
+`--leds` (a power-on setting, off by default) adds a band 20 pixels high above
+the picture: square red LEDs in black bezels, each with a label. The window
+grows by the band; the picture, the CRT look and the screen dumps are as
+before, and the captured mouse is relative, so it needs no offset. `leds.c`
+holds the states and `ledband.c` draws them (a built-in 5 x 7 font for the
+labels). The LEDs are the machine's own:
+
+- **PWR**: the 1616's LED2, always on.
+- **LED1**: the 1616's test indicator, bit 3 of the analogue multiplexer latch
+  (U18, `$600181`), active low (`LEDBIT` in `ksrc/include/hwdefs.h`). System
+  call 75 sets it and the start-up self-tests flash it. It is lit while the
+  latch is cleared at reset, until the OS writes it.
+- **SSDCC**: the card's LED, bit 4 of its drive select latch, which is also
+  motor on (card manual, section 2). Greyham's firmware flashes it in its
+  crash loop. Shown only when the card is fitted.
+- **F0, F1**: the floppy drives' own LEDs, lit while the drive is selected
+  (latch bits 2 and 3). The card does not drive them with `/INUSE` (the
+  drives' IU jumper is unsupported, Greysoft), and the V2.2 ROM leaves the
+  last drive selected, so F0 stays lit after a boot, as Greysoft says a drive's
+  LED does. That is an inference from one remark (open item 13).
+
+A gear at the right end of the band is the settings button: it lights under
+the pointer and a click opens the settings panel (see "Front ends"). It is
+drawn only when the panel is available (not with `--no-panel` or `make
+PANEL=none`). While the mouse is captured the pointer is not on the window, so
+use Ctrl+Shift+F10 first, or Ctrl+Shift+F9, which opens the panel directly.
+
+At the command level the card has no latch. There the card's LED and the
+floppy unit's LED are lit for a nominal 25 ms for each block command.
+
+Each LED counts the cycles it was on since the last frame, so a flash shorter
+than a frame is a dimmer light, and a light seen in a frame stays for two more
+frames (no fading), so a short flash is not missed. A crash loop shows as a
+flickering glow, a block command as a blink. The control socket's
+`leds` prints each fitted LED as `NAME on|off EDGES`, where EDGES is the
+number of times it has come on; tests use it, because a headless run has no
+window. A window screenshot is the only check of the band's looks, taken under
+Xvfb.
+
 ### Memory board SCSI
 
 `src/ncr5380.c` emulates the memory board's NCR5380 and the disks on its SCSI
@@ -537,7 +578,8 @@ original disks.
 `tools/emu1616ctl` sends it one command per connection: `status`, `insert UNIT
 PATH`, `eject UNIT`, `reset [cold]`, `type TEXT`, `mouse DX DY [BUTTONS]` and
 `serial a|b SPEC|unplug` (see "Host serial ports"), `get`, `set KEY VALUE` and
-`save PATH` (see "Configuration"), and `panel open|close` (see "Front ends").
+`save PATH` (see "Configuration"), `panel open|close` (see "Front ends") and
+`leds` (see "LEDs").
 The reply starts with `ok` or `error:`. The tool sends absolute paths, because
 the emulator may run in another directory; it reads the socket from `-s PATH` or
 `$EMU1616_CONTROL`. `src/control.c` polls the socket once per emulated frame, so
@@ -866,3 +908,10 @@ Next: check the SCSI model against an image of a real drive (open item
     one cable (`scsi.doc` describes them sharing it). A machine with each
     card on its own cable would need a target list for the SSDCC alone (for
     example `--ssdcc-scsi ID=IMG`); no such machine is known.
+13. **LED details.** The drive LEDs follow drive select, which is inferred
+    (see "LEDs"); a real drive's LED may light only while it is accessed. The
+    command level's 25 ms per block command is nominal. The multiplexer latch
+    is cleared at reset (as `bus_reset` models it), which lights LED1 until
+    the OS writes the latch; whether the real latch resets is not known. All
+    LEDs are red here, as chosen; the manual suggests yellow for LED1 and
+    green for LED2, and a red part for the card's LED.
