@@ -18,7 +18,7 @@ CFLAGS  ?= -O2 -g
 CFLAGS  += -Wall -Wextra -std=gnu11 $(SDL_CFLAGS) -I$(MUS) -Isrc
 MUSCFLAGS := -O2 -g -w -I$(MUS) -include src/musashi_hooks.h $(MUSFLAGS)
 
-SRCS := main bus via6522 scc8530 crtc6845 video serial gui audio ssdcc ncr5380 control crt mouse smartwatch config live
+SRCS := main bus via6522 scc8530 crtc6845 video serial gui audio ssdcc ncr5380 control crt mouse smartwatch config live hostdir
 
 # The window's settings panel (docs/emulator-design.md, "Front ends"):
 # nuklear (vendor/nuklear), or none for a build without one.

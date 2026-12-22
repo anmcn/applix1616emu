@@ -92,6 +92,7 @@ Peripheral details:
 | `config.c` | Settings | The settings table, options, config files; see "Configuration" |
 | `live.c` | Live changes | Disk, serial and CRT changes on a running machine; see "Live changes" |
 | `panel_nuklear.c` | Settings panel | Nuklear panel over the screen (`panel.h`; `make PANEL=none` leaves it out); see "Front ends" |
+| `hostdir.c` | Host directories | Listing for the panel's file browser |
 
 ### Timing model
 
@@ -605,6 +606,13 @@ control socket's `panel open|close`, which scripts use.
   chosen by its value type: on/off and a choice of words are drop-downs
   (with `auto` where allowed), applied at once; anything else is a text field
   with Apply (or Return), and a live disk or port also has Eject or Unplug.
+  A path also has a "..." button: a file browser (`src/hostdir.c` lists the
+  directory) that opens in the directory it last showed, for any setting.
+  That is kept in `$EMU1616_BROWSE_DIR`, so it survives a power cycle's
+  restart, but not a new run. The first time it starts in the current
+  image's directory, else `$APPLIX_DISKS` (the disk library, as for
+  `tools/disklib.py`), else the current directory. Picking a file applies
+  it.
   Rows are grouped as in the table and the help text's first line is the
   tooltip, so a new setting appears without panel code. Live settings come
   first; power-on settings are under a fold and take effect at the next power
@@ -642,8 +650,10 @@ control socket's `panel open|close`, which scripts use.
 
 Host specifics are kept in one place each, so a port to another host changes
 known functions: the profile directory and absolute paths (`config_dir()` and
-`abs_path()` in `config.c`), the control socket (Unix domain, `control.c`),
-and the host serial port (termios, `serial.c`).
+`abs_path()` in `config.c`), directory listing for the file browser
+(`hostdir.c`), the control socket (Unix domain, `control.c`), the host
+serial port (termios, `serial.c`), and the restart at a power cycle
+(`execvp` in `main.c`).
 
 ## Phases
 
@@ -816,8 +826,8 @@ Next: check the SCSI model against an image of a real drive (open item
     DTR, RTS, DCD, CTS and break need a check on a real port (a loopback
     plug, see "Host serial ports"). Not modelled: receiving a break, and
     parity and framing errors.
-11. **Settings panel.** Built (see "Front ends"). Not yet: choosing disk images
-    other than by typing a path (a browser over the disk library, or a native
-    file dialog such as tinyfiledialogs). Checked under Xvfb only, by synthetic
-    clicks and keys; the HiDPI size step (double at 1400 pixels high) is a
-    guess, untried on a real high-density screen.
+11. **Settings panel.** Built (see "Front ends"). The file browser shows file
+    names only; the disk library's titles (`index.json`) would need a JSON
+    reader in C or a catalogue `disklib.py` writes in a simpler form. Checked
+    under Xvfb only, by synthetic clicks and keys; the HiDPI size step (double
+    at 1400 pixels high) is a guess, untried on a real high-density screen.

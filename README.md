@@ -82,7 +82,7 @@ Keys in the window:
 | F12 | Screenshot |
 | Ctrl+Shift+F12 | CRT look: sharp, soft, off |
 | Ctrl+Shift+F10 | Release the captured mouse |
-| Ctrl+Shift+F9 | Settings panel: disks, serial ports, CRT look, reset, save |
+| Ctrl+Shift+F9 | Settings panel: disks (with a file browser), serial ports, CRT look, power-on settings, reset, save |
 
 ## Documentation
 
