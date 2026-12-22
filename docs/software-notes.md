@@ -174,8 +174,48 @@ sample `GenSaver` reads `GENSAVER` (a command line to run as the saver).
 Their meanings are in appendix E of the 2.7 manual, which is not among the
 disks found; the release 2 manual on a055 predates them.
 
+## Minix (b066 to b069)
+
+Step-by-step setup: `docs/howto/minix.md`.
+
+Applix Minix (Tangled Web Software, 1988 and 1989) runs on the plain 68000
+with no MMU: b066 says fork copies the child's segments because the 1616 has
+none, and no source on b067 or b068 touches the MMU at `$F00000`. It is
+started from 1616/OS (`minix` in `/minix/boot`) and returns through system
+call 101. Its single disk task serves `/f0` to `/h1` by sending block read and
+write commands to the SSDCC. It sets the card's interrupt flag (`$0D`) and
+waits for EIRQ1, which the install notes wire to level 1 (INT LEVEL pins 5 and
+14). The kernel installs its handler on the level 1 and level 5 autovectors
+(`$64`, `$74`). Run it with `--ssdcc-irq 1`.
+
+State (V4.7x): boots to `login:`, and root gets a shell in which `ls`, `cat`
+and `df` work. It needs an unexpanded 1616 (`--ram-exp 0`): the console draws
+at the fixed address `$78000`, which is the screen only without a memory
+board. With one, the on-board RAM moves above the expansion RAM, and Minix
+runs with its output in expansion RAM while the screen keeps the 1616/OS text.
+
+Setting up, by the hard disk route in b066 `minix.install`:
+
+- The sources on b067 and b068 are ARC archives written by a 68000 port of ARC:
+  each header has 2 pad bytes after the 13-byte name. `tools/arc1616.py`
+  removes them, and `nomarch` unpacks the result.
+- The b069 executables and b067's `HELPFILE.Z` are `compress` files; `gzip -d`
+  unpacks them on the host.
+- No Minix root disk is in the library. `mkfs1616 -f3 proto.full`, run under
+  1616/OS, builds one on `/h1` from `/minix` and `/commands`, which
+  `disklib.py mkfs` puts on a `/h0` image (about 1.9 MB, too large for a
+  floppy). `proto.full` names `ar`, `make`, `true`, the profiler and
+  `stevie`, which are not on the disks; their lines must be removed. Then
+  `minix.config` needs `floppy -u3` for a root on `/h1`.
+- `mkfs1616` takes over 90 emulated seconds and prints nothing. Cut short, it
+  leaves a root without `/etc`, and `init` then hangs after printing "Init
+  can't open /etc/ttys" to a console that cannot show it.
+
 ## Open items
 
 - The SSEG 2.7 manual (with its screen saver appendix) has not been found.
 - The joystick is not emulated, so `JOYSTICK` in MGR or SSEG does nothing
   useful.
+- Minix with a memory board: the console's `vidram` (initialised data in
+  `TTY.XREL`) would need to point at the on-board RAM's new address, and
+  whether the rest of Minix copes with more than 512 KB is unknown.
