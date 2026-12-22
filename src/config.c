@@ -46,6 +46,9 @@ static const cfg_setting tab[] = {
      "run the SSDCC's own Z80 firmware (a ROM dump or Intel hex file)\n"
      "instead of the built-in command-level card; experimental\n"
      "(docs/ssdcc-emulation.md)"},
+    {"ssdcc-ram", CFG_ENUM, CFG_MACHINE, 0, F(ssdcc_ram), "8|32|64", 0, 0, "--ssdcc-ram 8|32|64",
+     "the card's RAM in KB, at the Z80 level: 64 (default: 62256s in U1\n"
+     "and U2), 32 (U1 only) or 8 (the kit's 6264)"},
     SCSI(0), SCSI(1), SCSI(2), SCSI(3), SCSI(4), SCSI(5), SCSI(6), SCSI(7),
     {"control", CFG_PATH, CFG_HOST, 0, F(control), NULL, 0, 0, "--control PATH",
      "control socket for disk changes and resets (tools/emu1616ctl)"},
@@ -105,7 +108,7 @@ static char *sdup(const char *s) { return s ? strdup(s) : NULL; }
 void config_defaults(emu_config *c)
 {
     *c = (emu_config){
-        .mhz = -1, .ram_exp = 4, .enterproc_fix = -1, .memory_board = -1, .dip = 0xB0, .mgr_pal = 1,
+        .mhz = -1, .ram_exp = 4, .enterproc_fix = -1, .memory_board = -1, .dip = 0xB0, .mgr_pal = 1, .ssdcc_ram = 2,
         .baud = -1, .crt_blur = -1, .audio = 1, .panel = 1,
     };
     c->serial[0] = sdup("null");

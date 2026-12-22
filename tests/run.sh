@@ -489,3 +489,22 @@ if [ -f rom/ssdcromv.22 ] && [ -f "$A26" ] && [ -f "$B176" ]; then
 else
     echo "skip Z80-level SSDCC SCSI (rom/ssdcromv.22, A26 or B176 not present)"
 fi
+# d) Greyham's own hard disk interface: his HD A.4e firmware with his hddvr.mrd
+#    driver (already in b144's mrdrivers) boots b144 from /f0 and lists /h0, a
+#    V3.0 file system (the driver installs only those; A26 is one). His code
+#    selects with SEL before the data bus and reads the data phase in DMA mode
+#    from port 2E (docs/ssdcc-emulation.md, "Greyham's firmware").
+if [ -f "$T/hda4e.hex" ] && [ -f "$A26" ] && [ -f "$B176" ]; then
+    cp "$B144" "$T/zg.raw" && chmod 644 "$T/zg.raw"
+    rm -f "$T/zg.img" && python3 tools/disklib.py mkscsi "$T/zg.img" "$A26" "$B176" >/dev/null
+    : > "$T/zg.txt"
+    timeout 300 $EMU --headless --ssdcc-rom "$T/hda4e.hex" --fd0 "$T/zg.raw" --scsi 0="$T/zg.img" --ram-exp 0 \
+        --no-memory-board --seconds 60 --keys-at 40 --keys 'dir /h0 >sa: }sa:\n' --serial-a "file:$T/zg.txt" \
+        >/dev/null 2>"$T/zg.log"
+    want=$(python3 tools/disklib.py ls "$T/zg.img@0" / | awk 'NR==1{print $NF}' | sed 's|^/||; s|/$||')
+    grep -q "Device: /H0" "$T/zg.txt" && grep -q -i -- "$want" "$T/zg.txt" ||
+        { echo "FAIL Z80-level SSDCC (Greyham's hddvr): /h0 not listed (want $want)"; exit 1; }
+    echo "ok   Z80-level SSDCC (Greyham's HD A.4e and hddvr.mrd): /h0 through his SCSI interface ($(sed -n 's/^scsi: //p' "$T/zg.log"))"
+else
+    echo "skip Greyham's hard disk interface (b144, A26 or B176 not present)"
+fi

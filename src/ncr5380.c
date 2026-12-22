@@ -397,8 +397,10 @@ static void write_icr(u8 v)
         dma = DMA_NONE;
         return;
     }
-    /* Selection: SEL with the target's ID bit on the data bus, bus free */
-    if ((icr & ICR_SEL) && !(old & ICR_SEL) && cur < 0 && (icr & ICR_DB)) {
+    /* Selection: SEL with the target's ID bit on the data bus, bus free. A
+     * target answers the level, so the initiator may assert SEL before or
+     * after the data bus (Greyham's HD firmware asserts SEL first). */
+    if ((icr & ICR_SEL) && (icr & ICR_DB) && cur < 0) {
         int bits = __builtin_popcount(odr);
         for (int id = 0; id < NIDS; id++) {
             if (!(odr & (1u << id)) || !tg[id].nvol) continue;
@@ -518,8 +520,30 @@ bool ncr_write(u32 a, u8 v)
     return true;
 }
 
-/* The SSDCC's 5380, from the Z80: registers 0-7 at ports 20-27 (the V2.2
- * ROM uses no others; open item 1 of docs/ssdcc-emulation.md). */
+/* The SSDCC's 5380, from the Z80: registers 0-7 at ports 20-27, and DMA
+ * data (DACK) at 28-3F. The V2.2 ROM uses only 20-27; Greyham's HD firmware
+ * reads its data phases in DMA mode with INI from port 2E
+ * (docs/ssdcc-emulation.md, open item 1). A DMA access with no DRQ reads
+ * the data bus as it is and moves nothing. */
+u8 ncr_card_dma_read(void)
+{
+    C = &card;
+    if (!drq()) return ipdata;
+    ipdata = bus_in;
+    dma_bytes++;
+    step(0);
+    return ipdata;
+}
+
+void ncr_card_dma_write(u8 v)
+{
+    C = &card;
+    if (!drq()) return;
+    odr = v;
+    dma_bytes++;
+    step(v);
+}
+
 u8 ncr_card_read(int r)
 {
     C = &card;

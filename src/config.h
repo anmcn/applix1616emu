@@ -38,6 +38,7 @@ typedef struct emu_config {
     char *smartwatch_time;
     int ssdcc_irq;       /* 0 = not linked */
     char *ssdcc_rom;     /* Z80 firmware: run the card at the Z80 level */
+    int ssdcc_ram;       /* card RAM: 0 = 8 KB, 1 = 32 KB, 2 = 64 KB (default) */
     int dip;
     int mgr_pal;
     /* media */

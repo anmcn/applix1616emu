@@ -332,7 +332,9 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
   at `$000000`, and `/s0` works (checked by booting a drive built by
   `tools/mksysdisk.sh`). With neither, the addresses bus error, which is how the
   driver's `isthere()` test finds no board.
-- **5380 model.** Initiator only; the driver selects without arbitrating. DRQ
+- **5380 model.** Initiator only; the driver selects without arbitrating. A
+  target answers a selection while SEL is asserted with its ID bit on the
+  data bus and BSY clear, whatever order the initiator asserts them in. DRQ
   is set when DMA mode is on, a transfer has been started (register 5 for send,
   register 7 for initiator receive), the target asserts REQ in a phase that
   matches the target command register, the direction agrees, and the transfer

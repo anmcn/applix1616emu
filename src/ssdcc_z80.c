@@ -7,9 +7,11 @@
  * (ncr5380.c, phase 3) is on the SCSI bus it shares with the memory board,
  * with the --scsi drives. The Z8530 is not fitted.
  *
- * Z80 memory (card manual, section 2): EPROM at 0000-5FFF, RAM0 (8 KB) at 6000-7FFF and again at 8000-FFFF while the latch's
- * BANK bit is low; with BANK high 8000-FFFF is RAM1, which a standard card
- * does not have.
+ * Z80 memory (card manual, section 2): EPROM at 0000-5FFF; 8000-FFFF is RAM0
+ * (U1) while the latch's BANK bit is low and RAM1 (U2) while it is high, and
+ * 6000-7FFF is always RAM0's top 8 KB. --ssdcc-ram 64 (the default) fits a
+ * 32 KB 62256 in U1 and in U2, 32 in U1 only, and 8 the kit's 8 KB 6264 in
+ * U1, which repeats through 8000-FFFF.
  *
  * Wait states: the manual says all I/O and ROM reads get one, which makes
  * Greyham's drive speed loop 63 T-states and the drive "Too Fast". His
@@ -25,7 +27,8 @@
  *   10 ZINTS  write: EIRQ1 to the 68000 (bit 0 low raises, high drops it);
  *             read (ZCLRINT): clear the Z80's interrupt from the 68000
  *   18 SDATA  read: byte from the 68000; write: byte to the 68000
- *   20-3F NCR5380, 40-5F WD1772, 60-7F Z8530; 80-FF nothing
+ *   20-27 NCR5380 registers, 28-3F its DMA data (DACK); 40-5F WD1772;
+ *   60-7F Z8530; 80-FF nothing
  *
  * The 68000 polls the card, so the Z80 is run up to the 68000's time at
  * every access to the card's registers and once per CPU slice
@@ -40,13 +43,14 @@
 #include <strings.h>
 
 #define ROMSZ 0x6000
-#define RAMSZ 0x2000
+#define RAMMAX 0x8000
 #define Z80_HZ 8000000u
 
 static bool fitted;
 static z80 cpu;
 static u8 rom[ROMSZ];
-static u8 ram0[RAMSZ];
+static u8 ram0[RAMMAX], ram1[RAMMAX];
+static u32 ram0_size = 0x8000, ram1_size = 0x8000; /* U1 8 or 32 KB; U2 none or 32 KB */
 static u8 latch;           /* drive select latch, as last written */
 static u8 to_z80, to_68k;  /* the two handshake latches */
 static bool to_z80_full, to_68k_full, cmdflag;
@@ -56,19 +60,29 @@ static u64 port_log[256];  /* --log-io: accesses per port, for the report */
 
 #define BANK 0x40
 
+/* The RAM byte behind a Z80 address from 6000 up, or NULL. A chip sees
+ * A14-A0 (32 KB) or A12-A0 (8 KB, so it repeats); 6000-7FFF is RAM0 at its
+ * own address, the same bytes as E000-FFFF. */
+static u8 *ram_at(uint16_t a)
+{
+    if (a < 0x8000 || !(latch & BANK)) return &ram0[a & (ram0_size - 1)];
+    return ram1_size ? &ram1[a & (ram1_size - 1)] : NULL;
+}
+
 static uint8_t mem_read(void *u, uint16_t a)
 {
     (void)u;
     if (a < ROMSZ) return rom[a];
-    if (a < 0x8000 || !(latch & BANK)) return ram0[a & (RAMSZ - 1)];
-    return 0xFF; /* RAM1 not fitted */
+    u8 *p = ram_at(a);
+    return p ? *p : 0xFF;
 }
 
 static void mem_write(void *u, uint16_t a, uint8_t v)
 {
     (void)u;
     if (a < ROMSZ) return;
-    if (a < 0x8000 || !(latch & BANK)) ram0[a & (RAMSZ - 1)] = v;
+    u8 *p = ram_at(a);
+    if (p) *p = v;
 }
 
 static u64 zclock(void) { return z80_base + cpu.cyc; }
@@ -80,6 +94,7 @@ static uint8_t port_in(z80 *z, uint8_t p)
     if (p >= 0x80) v = 0xFF;
     else if (p >= 0x60) v = 0xFF;          /* Z8530: not fitted */
     else if (p >= 0x40) v = wd_read(p & 3, zclock());
+    else if (p >= 0x28) v = ncr_card_dma_read(); /* NCR5380 DMA data (DACK) */
     else if (p >= 0x20) v = ncr_card_read(p & 7); /* NCR5380 (ncr5380.c), on the shared bus */
     else switch (p >> 3) {
         /* Bit 3 high: diagnostic switch off (V2.2 at 05FF runs its chip and RAM test loop while it is low). */
@@ -103,6 +118,7 @@ static void port_out(z80 *z, uint8_t p, uint8_t v)
     if (g_log_io && (p < 0x20 || p >= 0x40)) emu_log("Z80 out %02x <- %02x (pc %04x)", p, v, z->pc);
     if (p >= 0x80 || p >= 0x60) return;
     if (p >= 0x40) { wd_write(p & 3, v, zclock()); return; }
+    if (p >= 0x28) { ncr_card_dma_write(v); return; }
     if (p >= 0x20) { ncr_card_write(p & 7, v); return; }
     switch (p >> 3) {
     case 0: break;
@@ -171,12 +187,14 @@ static void z80_reset(void)
     ncr_card_reset();
 }
 
-bool ssdcc_z80_fit(const char *rom_path)
+bool ssdcc_z80_fit(const char *rom_path, int ram_kb)
 {
     if (!load_rom(rom_path)) return false;
+    ram0_size = ram_kb >= 32 ? 0x8000 : 0x2000;
+    ram1_size = ram_kb >= 64 ? 0x8000 : 0;
     fitted = true;
     z80_reset();
-    fprintf(stderr, "ssdcc: Z80 firmware %s\n", rom_path);
+    fprintf(stderr, "ssdcc: Z80 firmware %s, %d KB RAM\n", rom_path, ram_kb);
     return true;
 }
 

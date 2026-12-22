@@ -230,6 +230,51 @@ Consequences for the 1616:
 - `hdconfig` must be the copy linked with Greyham's library: the January
   1989 `hdconfig` reads the partition table as `1B` unit 16, block 0.
 
+### Why a separate hard disk interface
+
+From his documents (`dc.doc`, `changes.doc`, `harddisk/harddisk.doc`,
+`read.me`, `mrd/hddvr.c`) and from running the HD A.4e build with his driver
+at the Z80 level:
+
+- **The floppy side came first and took the unit numbers.** His firmware
+  has nine logical units, 0 to 8, each with its own drive characteristics
+  (step rate, sides, sector size, drive select bitmap, cache level). Units
+  2 and 3 are floppies on /INUSE and /EJECT (A.1b, "units 2 and 3 default
+  to use INUSE as DS2 and EJECT as DS3") and 4 to 7 are MS-DOS drives, and
+  block read and write move the unit's own sector size. So units 2 and 3 of
+  `01`/`02` could no longer mean `/h0` and `/h1`; SCSI arrived last (A.4c,
+  "Support for SCSI added. Non-trivial.") and needed new commands, `1B` and
+  `1C`, with the partition as the unit.
+- **The ROM's hard disk drivers were too limited to keep.** They serve two
+  partitions with fixed bitmap buffers (OS defect D5). `hddvr.c` installs
+  one `/Hn` per partition, up to `/H7` (`MAXUNIT`, 2 in the shipped build),
+  and sizes each bitmap from the partition's root block.
+- **The cost:** the ROM's own `/h0` and `/h1` stop working, so a level 0
+  boot must come from a floppy whose `mrdrivers` holds `hddvr.mrd`;
+  `hdconfig` must be his relinked copy; and `hddvr` installs only
+  partitions whose root block says OS V3 (`(ssosver & 0xF0) == 0x30`), so a
+  V4 file system is skipped.
+- **The SCSI code is Mark Harvey's** ("Assembled 29-OCT-1988", and
+  `hddvr.c` "was actually written by Mark Harvey; I just modified it a
+  lot"), and it drives the card's 5380 differently from the V2.2 ROM:
+  initiator ID 7 (it puts `$81` on the bus for target 0; the code computes
+  an ID from a variable and then overwrites it), SEL asserted before the
+  data bus, and the data phase in DMA mode with `INI` from port `2E`, which
+  shows that ports `28`–`3F` give the 5380's DMA data (open item 1). The
+  V2.2 ROM uses ID 6, PIO and ports `20`–`27` only.
+- **A latent fault:** when a SCSI command fails inside the routine at
+  `1A80` (which saves two values and calls the selection at `1E3F`), the
+  error path at `1AF6` pops three and returns into empty EPROM, which ends
+  in the crash handler at `00E0` with the LED flashing. The emulator hit it
+  twice while its 5380 model was wrong; a real card would hit it on a
+  failed selection or a bad status.
+
+Two emulator faults came out of this and are fixed: a selection started
+only on SEL rising with the data bus already asserted (a target answers the
+level), and ports `28`–`3F` were read as registers. Card RAM is now
+settable (`--ssdcc-ram 8|32|64`, after the manual's memory map, 64 by
+default as on a card with the RAM upgrade); the HD build also runs in 8 KB.
+
 ## ZRDOS (CP/M on the card)
 
 Applix sold a CP/M expansion for the card ($150): "a revised ZPAL chip,
@@ -288,17 +333,19 @@ with a warning). The Z80 is superzazu/z80 (`vendor/z80`, MIT), counted per
 instruction, with one wait state on each opcode fetch from the EPROM (two for a
 prefixed instruction) and none on other ROM reads or I/O (open item 11). It is
 run up to the 68000's time at every access to the card's registers and once per
-CPU slice, so the handshake needs no other timing. RAM0 is 8 KB, at
-`6000`–`7FFF` and repeated over `8000`–`FFFF` while BANK is low; there is no
-RAM1. The 68000's SINTZ sends the Z80 an interrupt (an edge here), and the Z80's
-`OUT (10h)` raises or drops EIRQ1, which `--ssdcc-irq` links as at the command
-level. The card's NCR5380 is the memory board's chip model (`src/ncr5380.c`) as
-a second chip on the same SCSI bus, so the `--scsi` drives answer it, and the
-firmware reads the partition table and maps `/h0` and `/h1` itself; the command
-level's mapping is not used. Each chip has its own registers; the selected
-target, phase and command are the bus's. Neither initiator arbitrates against
-the other, which 1616/OS never needs. The card's chip is at ports `20`–`27` only
-(open item 1), without DMA. There is no Z8530.
+CPU slice, so the handshake needs no other timing. `--ssdcc-ram` sets the card's
+RAM: 64 KB by default (32 KB 62256s in U1 and U2, at `8000`–`FFFF` while BANK is
+low and high), 32 (U1 only) or 8 (the kit's 6264 in U1, repeated over
+`8000`–`FFFF`); `6000`–`7FFF` is always RAM0's top 8 KB, as in the manual's
+memory map. The 68000's SINTZ sends the Z80 an interrupt (an edge here), and the
+Z80's `OUT (10h)` raises or drops EIRQ1, which `--ssdcc-irq` links as at the
+command level. The card's NCR5380 is the memory board's chip model
+(`src/ncr5380.c`) as a second chip on the same SCSI bus, so the `--scsi` drives
+answer it, and the firmware reads the partition table and maps `/h0` and `/h1`
+itself; the command level's mapping is not used. Each chip has its own
+registers; the selected target, phase and command are the bus's. Neither
+initiator arbitrates against the other, which 1616/OS never needs. The card's
+chip is at ports `20`–`27` only (open item 1), without DMA. There is no Z8530.
 
 The WD1772 and two drives (`src/wd1772.c`) serve the `--fd0` and `--fd1`
 images, and live floppy changes through the control socket work as at the
@@ -354,7 +401,10 @@ Checked with `tests/run.sh` (test 10) on V4.7x and V4.5a:
   monitor (open item 9). The DC A.4e build (sw07) also boots A01 and
   copies. At start-up it looks for drives on /INUSE and /EJECT (its units 2
   and 3, used for `/h0` and `/h1`), finds none, and says "Seek Failure On
-  Unit 3" after the long pause `dc.doc` describes.
+  Unit 3" after the long pause `dc.doc` describes. With his `hddvr.mrd`
+  (b144's own `mrdrivers`) and a two-partition drive, it boots b144 from
+  `/f0` and lists `/H0` through his `1B` interface; `/h1`, a V4.5 file
+  system, is not installed, as his driver intends.
 
 The test drives the card from the 1616/OS monitor: `mwb ffffd1 NN` sends a
 command byte, `mwb ffffc1 NN` an argument, and `mdb ffffc1 ffffc1` reads a
@@ -431,11 +481,12 @@ level comes next, build phase 1 and disassemble only where the ROM stalls.
 
 ## Open items
 
-1. NCR5380 register mapping on the Z80 side: the V2.2 ROM uses ports `20`–`27`
-   as registers 0 to 7 and never touches `28`–`3F`
-   (`docs/ssdcc-hard-disk.md`, "Z80 ROM V2.2: what the code does"). Whether
-   the upper ports give DMA access, which the ROM does not use, needs the
-   schematic.
+1. Resolved: ports `20`–`27` are the 5380's registers 0 to 7 and `28`–`3F`
+   its DMA data (DACK). The V2.2 ROM uses only the registers; Greyham's HD
+   firmware reads its data phases in DMA mode from port `2E` ("Why a
+   separate hard disk interface"). Which address lines the card decodes
+   inside `28`–`3F` needs the schematic; the emulator treats them all
+   alike.
 2. Resolved for the V2.2 ROM: block b is cylinder b / 10, side (b % 10) /
    5, sector (b % 5) + 1 ("The emulator today"). Greyham's firmware reads
    the same images correctly, so it uses the same order for the 1616/OS

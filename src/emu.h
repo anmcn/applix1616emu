@@ -135,7 +135,7 @@ void ssdcc_int_ack(int level); /* CPU acknowledged an interrupt at this level */
 void ssdcc_use_drive(bool drive0); /* fit the card; drive0: /h0, /h1 from the ID 0 drive's table */
 
 /* ---- ssdcc_z80.c: the card at the Z80 level (--ssdcc-rom) ---- */
-bool ssdcc_z80_fit(const char *rom_path); /* binary dump or Intel hex */
+bool ssdcc_z80_fit(const char *rom_path, int ram_kb); /* binary dump or Intel hex; 8, 32 or 64 KB */
 bool ssdcc_z80_fitted(void);
 void ssdcc_z80_advance(void); /* run the Z80 up to emu_now() */
 u8 ssdcc_z80_read(u32 addr);
@@ -167,6 +167,8 @@ bool ncr_drive_ro(int id, u32 sector);
 u8 ncr_card_read(int reg);           /* the SSDCC's 5380 (Z80 ports 20-27) */
 void ncr_card_write(int reg, u8 v);
 void ncr_card_reset(void);
+u8 ncr_card_dma_read(void);          /* Z80 ports 28-3F: DMA data with DACK */
+void ncr_card_dma_write(u8 v);
 bool ncr_read(u32 addr, u8 *v);    /* false: bus error (wait window with no DRQ) */
 bool ncr_write(u32 addr, u8 v);
 void ncr_reset(void);
