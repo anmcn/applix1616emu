@@ -17,6 +17,7 @@ running the emulator. Python 3 standard library only.
   disklib.py find PATTERN [--lib DIR]      find files (glob, any case) on all disks
   disklib.py get IMAGE PATH [OUT]          copy a file or directory tree out
   disklib.py check IMAGE...                read every file; report damage
+  disklib.py fsck [-v] IMAGE...            check the structure (see below)
   disklib.py parts DRIVE                   partition table of a SCSI drive image
   disklib.py mkscsi OUT FSIMAGE...         build a SCSI drive image, one partition each
   disklib.py mkminix OUT PROTO [--map /PREFIX=DIR]... [--time SECONDS]
@@ -42,6 +43,15 @@ bitmap start, directory start, directory blocks, removable, boot block), a
 contiguous run of blocks of 64-byte entries. A file's entry points at a
 contiguous run of block-map blocks, each holding 512 block numbers; small
 V4.2 files may list their first four blocks in the entry instead.
+
+fsck checks a 1616/OS file system without changing it: the root block, each
+directory (entries, names, block ranges), each file's block map and blocks,
+and the bitmap against what the files own. Errors (exit status 1): a block
+outside the disk, claimed twice (cross-linked), owned but marked free in the
+bitmap, a block map or directory that does not fit, a bad size or name.
+Warnings: blocks marked used that nothing owns (lost), names that differ only
+in case, odd root block fields. It prints the first 20 messages of each kind;
+-v prints all.
 
 ls, get, check and find also read Minix V1 file systems (Applix Minix),
 recognised by the super block magic.
@@ -503,6 +513,169 @@ def cmd_check(args):
         except (FsError, OSError) as err:
             print(f"{spec}: {err}")
             status = 1
+    return status
+
+
+def ranges(blocks, limit=None):
+    """Block numbers as "3-5, 9"; with a limit, the first few and "..."."""
+    out, start, prev = [], None, None
+    for b in sorted(blocks):
+        if start is None:
+            start = prev = b
+        elif b == prev + 1:
+            prev = b
+        else:
+            out.append((start, prev))
+            start = prev = b
+    if start is not None:
+        out.append((start, prev))
+    text = [str(a) if a == z else f"{a}-{z}" for a, z in out]
+    return ", ".join(text[:limit] + (["..."] if limit and len(text) > limit else []))
+
+
+def fsck_disk(d, full=False):
+    """Check the structure of a 1616/OS file system. Returns (errors, warnings, stats):
+    two lists of messages and a dict of counts."""
+    errs, warns = [], []
+    nb = d.nblocks
+    nbitmap = (nb + 8 * BLK - 1) // (8 * BLK)
+    stats = {"files": 0, "dirs": 1, "links": 0, "used": 0}
+    if d.bitmapstart != 1:
+        warns.append(f"root block: the bitmap starts at block {d.bitmapstart}, not 1")
+    if d.bitmapstart < 1 or d.bitmapstart + nbitmap > nb:
+        errs.append(f"root block: the bitmap ({nbitmap} blocks from {d.bitmapstart}) does not fit the disk")
+        return errs, warns, stats
+    bitmap = d.data[d.bitmapstart * BLK:(d.bitmapstart + nbitmap) * BLK]
+    owner = {}
+
+    def claim(b, who):
+        if not 0 < b < nb:
+            errs.append(f"{who}: block {b} is outside the disk ({nb} blocks)")
+        elif b in owner:
+            errs.append(f"{who}: block {b} is also {owner[b]} (cross-linked)")
+        else:
+            owner[b] = who
+
+    owner[0] = "the root block"
+    for i in range(nbitmap):
+        claim(d.bitmapstart + i, "the bitmap")
+    if d.bootblock:
+        claim(d.bootblock, "the boot block")
+    slot = d.bitmapstart + nbitmap  # the block after the bitmap is the boot block's, used or not
+    if slot < nb and slot not in owner and bitmap[slot >> 3] & (0x80 >> (slot & 7)):
+        owner[slot] = "the boot block slot"
+    if d.root.bmb != d.dirstart or d.root.size != d.ndirblocks:
+        warns.append(f"root block: the root directory entry ({d.root.bmb}+{d.root.size}) differs from "
+                     f"the root block's fields ({d.dirstart}+{d.ndirblocks})")
+    visited = set()
+
+    def check_dir(e, path):
+        who = f"directory {path or '/'}"
+        if e.size <= 0 or e.bmb < 1 or e.bmb + e.size > nb:
+            errs.append(f"{who}: its {e.size} blocks from {e.bmb} do not fit the disk")
+            return
+        if e.bmb in visited:
+            errs.append(f"{who}: starts at block {e.bmb}, which another directory uses (a loop or a link)")
+            return
+        visited.add(e.bmb)
+        for b in range(e.bmb, e.bmb + e.size):
+            claim(b, who)
+        names = {}
+        for b in range(e.bmb, e.bmb + e.size):
+            blk = d.data[b * BLK:(b + 1) * BLK]
+            for i in range(0, BLK, DIRENT):
+                raw = blk[i:i + DIRENT]
+                if raw[0] == 0:
+                    continue
+                c = Entry(raw)
+                p = f"{path}/{c.name}"
+                if b"\0" not in raw[:32]:
+                    errs.append(f"{p}: the name is not terminated")
+                if any(ch < 0x20 or ch > 0x7E or ch == 0x2F for ch in raw[:32].split(b"\0", 1)[0]):
+                    errs.append(f"{who}: an entry has a name with a control or '/' character: {c.name!r}")
+                key = c.name.lower()
+                if key in names:
+                    warns.append(f"{who}: {c.name} and {names[key]} are the same name")
+                names[key] = c.name
+                if c.statbits > 0x3FF:
+                    warns.append(f"{p}: unknown status bits {c.statbits:#x}")
+                if c.is_dir:
+                    stats["dirs"] += 1
+                    check_dir(c, p)
+                    continue
+                if c.statbits & LINK:
+                    stats["links"] += 1
+                    continue
+                stats["files"] += 1
+                if c.size < 0:
+                    errs.append(f"{p}: size {c.size}")
+                    continue
+                n = (c.size + BLK - 1) // BLK
+                if n == 0:
+                    continue
+                if n >= nb:
+                    errs.append(f"{p}: size {c.size} is more than the disk holds")
+                    continue
+                if c.size <= MAXFFSIZE and c.statbits & HASFFB and c.magic == V4_2MAGIC and c.ffblocks[0] > 7:
+                    blocks = list(c.ffblocks[:n])
+                else:
+                    nmap = (c.size - 1) // (BLK * 512) + 1
+                    if c.bmb < 1 or c.bmb + nmap > nb:
+                        errs.append(f"{p}: its block map ({nmap} blocks from {c.bmb}) is not on the disk")
+                        continue
+                    for k in range(nmap):
+                        claim(c.bmb + k, f"{p} (block map)")
+                    table = d.data[c.bmb * BLK:(c.bmb + nmap) * BLK]
+                    blocks = list(struct.unpack(f">{n}H", table[:2 * n]))
+                for b2 in blocks:
+                    claim(b2, p)
+
+    check_dir(d.root, "")
+
+    def used(b):
+        return bitmap[b >> 3] & (0x80 >> (b & 7))
+
+    for b in sorted(owner):
+        if 0 <= b < nb and not used(b):
+            errs.append(f"block {b} ({owner[b]}) is in use but the bitmap says it is free")
+    lost = [b for b in range(nb) if b not in owner and used(b)]
+    if lost:
+        warns.append(f"{len(lost)} blocks are marked used in the bitmap and belong to nothing: {ranges(lost, None if full else 12)}")
+    stats["used"] = len(owner)
+    stats["free"] = sum(1 for b in range(nb) if not used(b))
+    return errs, warns, stats
+
+
+def cmd_fsck(args):
+    status = 0
+    for spec in args["pos"]:
+        try:
+            label, data = resolve(spec, args)
+        except (FsError, OSError) as err:
+            print(f"{spec}: {err}")
+            status = 1
+            continue
+        if is_minix(data):
+            print(f"{spec}: a Minix file system; fsck checks 1616/OS file systems only")
+            status = 1
+            continue
+        try:
+            d = Disk(data, label)
+        except FsError as err:
+            print(f"{spec}: {err}")
+            status = 1
+            continue
+        errs, warns, st = fsck_disk(d, args["v"])
+        print(f"{spec}: volume {d.volume}, {d.nblocks} blocks, OS version ${d.osver:02X}, {st['files']} files, "
+              f"{st['dirs']} directories, {st['used']} blocks owned, {st.get('free', 0)} free")
+        for kind, msgs in (("error", errs), ("warning", warns)):
+            for m in msgs if args["v"] else msgs[:20]:
+                print(f"{spec}: {kind}: {m}")
+            if not args["v"] and len(msgs) > 20:
+                print(f"{spec}: {len(msgs) - 20} more {kind}s (-v shows them)")
+        if errs:
+            status = 1
+        print(f"{spec}: {'clean' if not errs and not warns else f'{len(errs)} errors, {len(warns)} warnings'}")
     return status
 
 
@@ -1009,6 +1182,7 @@ def cmd_mkminix(args):
 
 COMMANDS = {"import": (cmd_import, 1), "list": (cmd_list, 0), "path": (cmd_path, 1), "work": (cmd_work, 1),
             "ls": (cmd_ls, 1), "find": (cmd_find, 1), "get": (cmd_get, 2), "check": (cmd_check, 1),
+            "fsck": (cmd_fsck, 1),
             "parts": (cmd_parts, 1), "mkscsi": (cmd_mkscsi, 2), "mkfs": (cmd_mkfs, 2), "mkminix": (cmd_mkminix, 2)}
 
 
@@ -1017,7 +1191,7 @@ def main(argv):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     fn, need = COMMANDS[argv[1]]
-    args = {"pos": [], "lib": None, "prefix": [], "R": False, "blocks": None, "name": None, "map": [], "time": None, "boot": None, "load": []}
+    args = {"pos": [], "lib": None, "prefix": [], "R": False, "v": False, "blocks": None, "name": None, "map": [], "time": None, "boot": None, "load": []}
     it = iter(argv[2:])
     for a in it:
         if a == "--lib":
@@ -1032,6 +1206,8 @@ def main(argv):
             args[a[2:]] = next(it, None)
         elif a == "-R":
             args["R"] = True
+        elif a == "-v":
+            args["v"] = True
         else:
             args["pos"].append(a)
     if len(args["pos"]) < need:

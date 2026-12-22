@@ -319,7 +319,39 @@ python3 tools/disklib.py ls "$T/mkfs3.img" /SUB | grep -q "/SUB/SMALL.TXT load=\
     || { echo "FAIL disklib mkfs: load address"; exit 1; }
 python3 tools/disklib.py mkfs "$T/mkfs4.img" "$T/mkfs" --load /nothere=4000 >/dev/null 2>&1 \
     && { echo "FAIL disklib mkfs: --load of a missing file accepted"; exit 1; }
-echo "ok   disk library: mkfs from a host tree, read back"
+# fsck: the images mkfs makes are clean (also with a boot block), and a
+# bitmap bit cleared under a file, a block shared by two files, a block off the
+# disk and a directory off the disk are each an error (exit status 1).
+python3 tools/disklib.py fsck "$T/mkfs3.img" >/dev/null ||
+    { echo "FAIL disklib fsck: an image from mkfs is not clean"; exit 1; }
+python3 - "$T/mkfs3.img" "$T" <<'PY' || { echo "FAIL disklib fsck: building the damaged images"; exit 1; }
+import struct, sys
+img, t = bytearray(open(sys.argv[1], "rb").read()), sys.argv[2]
+B = 1024
+root = struct.unpack(">H", img[6:8])[0]
+def entry(name, d=root, nd=4):
+    for b in range(d, d + nd):
+        for i in range(0, B, 64):
+            o = b * B + i
+            if img[o:o + 32].split(b"\0")[0] == name:
+                return o
+def blocks(o):
+    bm = struct.unpack(">H", img[o + 52:o + 54])[0]
+    return bm, struct.unpack(">H", img[bm * B:bm * B + 2])[0]
+f1, f2 = entry(b"F10"), entry(b"F25")  # one block, and three
+for n, edit in enumerate((
+        lambda c: c.__setitem__(B + blocks(f1)[1] // 8, c[B + blocks(f1)[1] // 8] & ~(0x80 >> (blocks(f1)[1] & 7))),
+        lambda c: c.__setitem__(slice(blocks(f2)[0] * B, blocks(f2)[0] * B + 2), struct.pack(">H", blocks(f1)[1])),
+        lambda c: c.__setitem__(slice(blocks(f2)[0] * B, blocks(f2)[0] * B + 2), struct.pack(">H", 60000)),
+        lambda c: c.__setitem__(slice(entry(b"SUB") + 52, entry(b"SUB") + 54), struct.pack(">H", 8999))), 1):
+    c = bytearray(img)
+    edit(c)
+    open("%s/fsck%d.img" % (t, n), "wb").write(c)
+PY
+for n in 1 2 3 4; do
+    python3 tools/disklib.py fsck "$T/fsck$n.img" >/dev/null && { echo "FAIL disklib fsck: damage $n not found"; exit 1; }
+done
+echo "ok   disk library: mkfs from a host tree, read back; fsck clean and four kinds of damage"
 
 # 7. Memory board SCSI (docs/emulator-design.md, "Memory board SCSI"): build a
 # two-partition drive with disklib mkscsi, install the scsidvr MRD from the A86
