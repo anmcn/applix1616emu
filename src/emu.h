@@ -74,17 +74,27 @@ bool scc_irq(void);
 /* Host side of each channel (0 = B, 1 = A). */
 typedef struct serial_backend serial_backend;
 void scc_attach(int chan, serial_backend *sb);
+serial_backend *scc_plug(int chan, serial_backend *sb); /* swap a running channel's backend; returns the old one */
+serial_backend *scc_backend(int chan);
 
 /* ---- serial.c ---- */
-serial_backend *serial_open(const char *spec); /* "null", "stdio", "pty", "tcp:PORT", "file:PATH" */
+serial_backend *serial_open(const char *spec); /* "null", "stdio", "pty", "tcp:PORT", "file:PATH",
+                                                 "tty:DEVICE[,local]", "mouse", "mouse:ms" */
 int serial_read(serial_backend *sb);           /* -1 if nothing */
 void serial_write(serial_backend *sb, u8 c);
 void serial_close(serial_backend *sb);
 const char *serial_describe(serial_backend *sb);
+/* Line settings and modem lines; only a tty backend acts on them. */
+bool serial_is_tty(serial_backend *sb);
+void serial_config(serial_backend *sb, long baud, int bits, int parity, bool stop2); /* parity 0 none, 1 odd, 2 even */
+void serial_set_lines(serial_backend *sb, bool dtr, bool rts, bool brk);
+void serial_get_lines(serial_backend *sb, bool *dcd, bool *cts); /* both true unless a tty says otherwise */
+bool serial_tx_busy(serial_backend *sb);    /* a tty's output queue is still full */
 
 /* ---- mouse.c: serial mouse (--serial-a mouse | mouse:ms) ---- */
 void mouse_attach(bool microsoft);
 bool mouse_attached(void);
+void mouse_detach(void);
 void mouse_move(int dx, int dy);  /* host convention: x right, y down */
 void mouse_set_buttons(int b);    /* bit 0 left, 1 middle, 2 right */
 int mouse_buttons(void);

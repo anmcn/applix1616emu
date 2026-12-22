@@ -107,7 +107,8 @@ static bool run_command(struct client *c, char *line)
     while (rest && (*rest == ' ' || *rest == '\t')) rest++;
 
     if (!verb || !strcmp(verb, "help")) {
-        reply(c, "ok\nstatus\ninsert fd0|fd1|hd0|hd1 PATH\neject fd0|fd1|hd0|hd1\nreset [cold]\ntype TEXT\nmouse DX DY [BUTTONS]\n");
+        reply(c, "ok\nstatus\ninsert fd0|fd1|hd0|hd1 PATH\neject fd0|fd1|hd0|hd1\nreset [cold]\ntype TEXT\n"
+                 "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\n");
     } else if (!strcmp(verb, "status")) {
         int n = snprintf(out, sizeof out, "ok\ntime: %.3f s\nkeys queued: %zu\n", (double)emu_now() / CPU_HZ,
                          emu_keys_queued());
@@ -144,6 +145,20 @@ static bool run_command(struct client *c, char *line)
         mouse_move((int)dx, (int)dy);
         if (bs) mouse_set_buttons((int)b);
         reply(c, "ok\n");
+    } else if (!strcmp(verb, "serial")) {
+        /* Plug a device into serial A or B, or pull the cable ("unplug"). */
+        int ch = unit && !strcmp(unit, "a") ? 1 : unit && !strcmp(unit, "b") ? 0 : -1;
+        if (ch < 0 || !rest || !*rest) { reply(c, "error: serial a|b SPEC|unplug\n"); return true; }
+        const char *spec = !strcmp(rest, "unplug") ? "unplugged" : rest;
+        if ((!strcmp(spec, "mouse") || !strcmp(spec, "mouse:ms")) && mouse_attached()) {
+            reply(c, "error: the mouse is already plugged in\n");
+            return true;
+        }
+        serial_backend *nb = serial_open(spec);
+        if (!nb) { snprintf(out, sizeof out, "error: cannot open \"%.200s\"\n", spec); reply(c, out); return true; }
+        serial_close(scc_plug(ch, nb));
+        snprintf(out, sizeof out, "ok\nserial %c: %s\n", ch ? 'A' : 'B', serial_describe(nb));
+        reply(c, out);
     } else if (!strcmp(verb, "reset")) {
         bool cold = unit && !strcmp(unit, "cold");
         if (unit && !cold) { reply(c, "error: reset takes \"cold\" or nothing\n"); return true; }

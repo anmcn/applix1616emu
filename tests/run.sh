@@ -201,6 +201,14 @@ else
     echo "FAIL serial mouse: $(cat "$T/mouse.txt")"; exit 1
 fi
 
+# Host serial port (tty backend on a pty): line settings, data both ways, and
+# unplugging and plugging the port back in through the control socket.
+if timeout 200 python3 tests/tty_test.py "$EMU" "$T" >"$T/tty.txt" 2>&1 && grep -qx ok "$T/tty.txt"; then
+    echo "ok   host serial port: SCC settings to termios, data both ways, unplug and replug"
+else
+    echo "FAIL host serial port: $(cat "$T/tty.txt")"; exit 1
+fi
+
 # 6. Disk library tool (tools/disklib.py): import a collection into a scratch
 # library, then read files from an image and from a zip.
 COLL=$SW/microbee-mspp/Collection_A

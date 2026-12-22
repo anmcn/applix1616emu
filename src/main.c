@@ -210,9 +210,12 @@ static void usage(const char *a0)
             "  --control PATH              control socket for disk changes and resets (tools/emu1616ctl)\n"
             "  --dip HEX                   input port switch bits (default b0: run mode, console on video)\n"
             "  --serial-a SPEC --serial-b SPEC   null | stdio | pty | tcp:PORT | file:PATH\n"
+            "                              | tty:DEVICE (a host serial port: follows the baud rate, bits,\n"
+            "                              parity, DTR, RTS, DCD and CTS; tty:DEVICE,local for a cable\n"
+            "                              without DCD and CTS)\n"
             "                              | mouse (Mouse Systems, MGR and SSEG) | mouse:ms (Microsoft);\n"
             "                              click the window to capture the mouse, Ctrl+Shift+F10 releases it\n"
-            "  --baud N                    serial character rate (0 = very fast)\n"
+            "  --baud N                    serial character rate (0 = very fast; a tty follows the SCC)\n"
             "  --cycles N | --seconds S    stop after N CPU cycles / S emulated seconds\n"
             "  --headless                  no window (default: SDL window, paced to real time)\n"
             "  --crt-blur off|sharp|soft   CRT look: scan lines and beam blur, in the window and screen\n"
@@ -541,7 +544,7 @@ int main(int argc, char **argv)
     control_close();
     audio_shutdown();
     if (gui) gui_shutdown();
-    serial_close(ba);
-    serial_close(bb);
+    serial_close(scc_backend(1)); /* what is plugged in now (the control socket can swap them) */
+    serial_close(scc_backend(0));
     return halted_exit ? 3 : 0;
 }

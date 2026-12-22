@@ -10,6 +10,9 @@ usage: emu1616ctl [-s SOCKET] COMMAND [ARGS...]
   type TEXT                 \n is Return, \\ a backslash
   mouse DX DY [BUTTONS]     move the serial mouse (x right, y down);
                             BUTTONS: 1 left, 2 middle, 4 right (sum them)
+  serial a|b SPEC|unplug    plug another device into serial A or B (any
+                            --serial-a SPEC), or pull the cable: no data,
+                            DCD and CTS off
   help
 
 SOCKET is the emulator's --control PATH; it defaults to $EMU1616_CONTROL.
@@ -36,6 +39,13 @@ def main(argv):
     if args[0] == "insert" and len(args) >= 3:
         # The emulator may run in another directory: send an absolute path.
         args = args[:2] + [os.path.abspath(" ".join(args[2:]))]
+    if args[0] == "serial" and len(args) >= 3:
+        spec = " ".join(args[2:])
+        for kind in ("tty:", "file:"):
+            if spec.startswith(kind):
+                path, sep, opt = spec[len(kind):].partition(",")
+                spec = kind + os.path.abspath(path) + sep + opt
+        args = args[:2] + [spec]
     line = " ".join(args)
     if "\n" in line:
         print("emu1616ctl: newline in arguments", file=sys.stderr)

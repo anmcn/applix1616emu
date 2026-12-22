@@ -79,7 +79,7 @@ Peripheral details:
 | `bus.c` | Address decode, RAM, ROM, overlay, bus errors | Single table-driven decode; Musashi callbacks call into it |
 | `cpu` (Musashi) | 68000 | Cycle-counted `m68k_execute()` slices |
 | `via6522.c` | 6522 VIA | Timers 1 and 2 on the E clock (CPU clock / 10), shift register (keyboard), port A control bits, CA2 = vsync, CB1/CB2 = keyboard |
-| `scc8530.c` | Z8530 | Both channels; channel to host via pty, TCP or stdio. Interrupt vector simulated by the OS, so no vector register is needed |
+| `scc8530.c` | Z8530 | Both channels; channel to host via pty, TCP, stdio, a file or a host serial port, whose line settings and modem lines follow the SCC (see "Host serial ports"). Interrupt vector simulated by the OS, so no vector register is needed |
 | `crtc6845.c` | 6845 | Registers 0 to 13; line length from R0 and frame length from R4, R5 and R9, so the vsync interrupt follows reprogrammed timing (about 50 Hz for the OS, 47 Hz for MGR's 960 x 512) |
 | `video.c` | Frame buffer to window | 320 and 640 modes and MGR's 1-bit mode, geometry and start address from the CRTC; border colour; page base from the video latch. See "Video modes and CRTC" |
 | `crt.c` | Monitor look | `--crt-blur`: scan lines and beam blur, see "CRT look" |
@@ -202,8 +202,60 @@ the mouse is off unless asked for, because serial A is sometimes the console.
   checks both protocols this way, reading what the 1616 takes from the SCC
   out of `--log-io`.
 
-The line settings the program chooses (baud rate, data bits) are not
-checked; the bytes arrive at the SCC's fixed character time (`--baud`).
+The mouse ignores the line settings the program chooses (baud rate, data
+bits); the bytes arrive at the SCC's fixed character time (`--baud`).
+
+### Host serial ports
+
+`--serial-a tty:DEVICE` (or `--serial-b`) connects a channel to a host
+serial port, such as `/dev/ttyUSB0`, for a terminal or a modem; a 1616 ran
+a multi-user bulletin board this way. `src/serial.c` opens it raw, without
+the kernel's carrier handling or flow control, and `src/scc8530.c` passes
+on what the 1616 programs:
+
+- **Line settings.** The baud rate comes from the time constant (WR12,
+  WR13) and clock mode (WR4) with a 3.75 MHz generator clock, as
+  1616/OS's `brclock` (`ssrom/serial.c`: time constant = clock / (32 x
+  baud) - 2), rounded to the nearest standard rate (9600 is 9615 on the
+  1616). Data bits come from WR5, parity and stop bits from WR4 (1.5 stop
+  bits become 2). 1616/OS writes these registers one at a time, so the
+  settings are applied 1 ms of emulated time after the last write, not at
+  each half-programmed step.
+- **Modem lines.** WR5's DTR, RTS and break go to the port. DCD and CTS
+  are read about every 5 ms of emulated time, shown in RR0, and latch the
+  external/status interrupt (RR3, vector code 5 for A and 1 for B) when
+  WR15 enables that source and WR1 enables the interrupt. 1616/OS sets
+  WR15 for DCD when a hang-up mode is chosen, and its handler then signals
+  or logs out the user.
+- **Auto enables.** With WR3's auto enables on (1616/OS turns them on with
+  hardware flow control, its default), CTS gates the transmitter, which
+  holds its byte until CTS returns, and DCD gates the receiver, which
+  drops bytes while DCD is off. A cable without DCD and CTS (three wires)
+  therefore needs `tty:DEVICE,local`, which reports both as on; the
+  emulator warns at start-up if either is off.
+- **Pacing.** The character time follows the programmed rate, and the
+  transmitter stays busy while the kernel's output queue holds more than
+  16 bytes, so a fast headless run waits for the real line instead of
+  losing bytes.
+
+Other backends carry bytes only, with DCD and CTS on, as before. The
+device's settings are put back at exit.
+
+The control socket's `serial a|b SPEC` plugs another device into a running
+channel (any `--serial-a` SPEC), and `serial a|b unplug` pulls the cable:
+no data, and DCD and CTS off, so the 1616 sees a hang-up as on a real
+machine. The new device gets the current settings and DTR and RTS.
+
+`tests/tty_test.py` checks this on a pty pair, which is a terminal device
+without modem lines: the speed and stop bits in the device's termios (a
+pty forces 8 data bits and no parity, so those are checked in the
+`--log-io` line), bytes both ways, and unplugging and plugging the port
+back in. The modem lines need a real port. A loopback plug on a USB
+serial adapter (TX to RX, RTS to CTS, DTR to DSR and DCD) shows them:
+with `--serial-a tty:/dev/ttyUSB0`, text sent to `sa:` comes back, and
+pulling the plug stops output until it is pushed back. Two adapters with
+a null-modem cable, or the `tty0tty` kernel module, give a far end to
+type on.
 
 ### CRT look
 
@@ -450,12 +502,13 @@ original disks.
 #### Changing disks while running
 
 `--control PATH` opens a Unix socket (mode 0600, owner only) and
-`tools/emu1616ctl` sends it one command per connection: `status`, `insert
-UNIT PATH`, `eject UNIT`, `reset [cold]` and `type TEXT`. The reply starts
-with `ok` or `error:`. The tool sends absolute paths, because the emulator may
-run in another directory; it reads the socket from `-s PATH` or
-`$EMU1616_CONTROL`. `src/control.c` polls the socket once per emulated frame,
-so commands run between instructions without locks.
+`tools/emu1616ctl` sends it one command per connection: `status`, `insert UNIT
+PATH`, `eject UNIT`, `reset [cold]`, `type TEXT`, `mouse DX DY [BUTTONS]` and
+`serial a|b SPEC|unplug` (see "Host serial ports"). The reply starts with `ok`
+or `error:`. The tool sends absolute paths, because the emulator may run in
+another directory; it reads the socket from `-s PATH` or `$EMU1616_CONTROL`.
+`src/control.c` polls the socket once per emulated frame, so commands run
+between instructions without locks.
 
 - A floppy change (`fd0`, `fd1`) takes effect at once. The OS needs no
   signal: after about 2 s idle (`BDTIMEOUT` in `blockio.c`) it re-reads the
@@ -649,3 +702,7 @@ Next: check the SCSI model against an image of a real drive (open item
    table layout and the sector size; a disk formatted with 256-byte or 1 KB
    sectors would need the driver's `b4` or `b1` option, which the emulated disk
    does not support.
+10. **Host serial ports.** Checked only on a pty, which has no modem lines;
+    DTR, RTS, DCD, CTS and break need a check on a real port (a loopback
+    plug, see "Host serial ports"). Not modelled: receiving a break, and
+    parity and framing errors.

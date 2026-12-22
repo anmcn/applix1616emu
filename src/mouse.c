@@ -23,6 +23,7 @@ static int qn, qpos;
 
 void mouse_attach(bool ms) { attached = true, microsoft = ms; }
 bool mouse_attached(void) { return attached; }
+void mouse_detach(void) { attached = false; }
 
 static int clamp(int v, int lim) { return v > lim ? lim : v < -lim ? -lim : v; }
 

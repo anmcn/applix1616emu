@@ -16,13 +16,14 @@ It is written in C, uses the [Musashi](https://github.com/kstenerud/Musashi)
   board option. A CRT look adds scan lines and beam blur (`--crt-blur
   off|sharp|soft`; sharp by default in the window).
 - XT keyboard, sound (live, or recorded to a WAV file), and both SCC serial
-  channels (stdio, pty, TCP, file, or a Mouse Systems or Microsoft serial
-  mouse).
+  channels (stdio, pty, TCP, file, a host serial port for a terminal or
+  modem, or a Mouse Systems or Microsoft serial mouse).
 - The SSDCC card at the command level: `/f0` and `/f1` floppies and `/h0` and
   `/h1` SCSI disks, from image files.
 - The memory board's NCR5380 SCSI interface, with its wait state generator,
   and whole-drive disk images: `/s0` to `/s3` through the `scsidvr` driver.
-- A control socket for changing disks, resetting and typing while running
+- A control socket for changing disks and serial devices, resetting and
+  typing while running
   (`tools/emu1616ctl`), and a disk library tool (`tools/disklib.py`).
 - Headless runs with screen dumps, instruction tracing, breakpoints and a
   disassembler, for debugging.
