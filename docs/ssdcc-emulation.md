@@ -48,8 +48,10 @@ firmware image and is much faster to start (no spin-up or retry delays).
 
 ## Card hardware (manual section 2)
 
-Z80H at 8 MHz (16 MHz oscillator divided by two). All I/O and ROM accesses
-get one wait state; RAM runs without.
+Z80H at 8 MHz (16 MHz oscillator divided by two). The manual says all I/O
+and ROM accesses get one wait state and RAM runs without; Greyham's drive
+speed figure fits a wait on opcode fetches from the EPROM only (open item
+11).
 
 Memory map:
 
@@ -280,31 +282,69 @@ changes come through the control socket (`docs/emulator-design.md`,
 "SSDCC disk controller").
 
 `--ssdcc-rom FILE` runs the card at the Z80 level instead (`src/ssdcc_z80.c`,
-phase 1 below). FILE is a ROM dump (the first 24 KB are used) or an Intel
-hex file (a `.hex` name or a first byte `:`; lines that are not records are
-skipped with a warning). The Z80 is superzazu/z80 (`vendor/z80`, MIT),
-counted per instruction; ROM and I/O accesses add one wait state each. It
-is run up to the 68000's time at every access to the card's registers and
-once per CPU slice, so the handshake needs no other timing. RAM0 is 8 KB,
-at `6000`–`7FFF` and repeated over `8000`–`FFFF` while BANK is low; there
-is no RAM1. The 68000's SINTZ sends the Z80 an interrupt (an edge here), and
-the Z80's `OUT (10h)` raises or drops EIRQ1, which `--ssdcc-irq` links as at
-the command level. The WD1772 and the card's NCR5380 are stubs: every FDC
-command ends with bit 4 set (seek error or record not found), and the 5380
-reads 0 (no BSY on the bus). There is no Z8530. The floppy and SCSI drive
-options are not served at this level yet; the emulator warns if they are
-given.
+phase 1 below). FILE is a ROM dump (the first 24 KB are used) or an Intel hex
+file (a `.hex` name or a first byte `:`; lines that are not records are skipped
+with a warning). The Z80 is superzazu/z80 (`vendor/z80`, MIT), counted per
+instruction, with one wait state on each opcode fetch from the EPROM (two for a
+prefixed instruction) and none on other ROM reads or I/O (open item 11). It is
+run up to the 68000's time at every access to the card's registers and once per
+CPU slice, so the handshake needs no other timing. RAM0 is 8 KB, at
+`6000`–`7FFF` and repeated over `8000`–`FFFF` while BANK is low; there is no
+RAM1. The 68000's SINTZ sends the Z80 an interrupt (an edge here), and the Z80's
+`OUT (10h)` raises or drops EIRQ1, which `--ssdcc-irq` links as at the command
+level. The card's NCR5380 is a stub that reads 0 (no BSY on the bus), and there
+is no Z8530, so SCSI drives are not served at this level yet; the emulator warns
+if one is given on ID 0.
+
+The WD1772 and two drives (`src/wd1772.c`) serve the `--fd0` and `--fd1`
+images, and live floppy changes through the control socket work as at the
+command level (a change also sets the drive's /DISK CHANGE until the next
+step).
+- Geometry: the V2.2 ROM puts block b on cylinder b / 10, side (b % 10) / 5,
+  sector (b % 5) + 1 (`0B18`, `0B32`, dividing by 10 at `0B8C`), with 1 KB
+  sectors, so an image in block order is in cylinder, side, sector order
+  (open item 2). Each track has five sectors in `blockdev`'s order (1, 4,
+  2, 5, 3 on side 0; 3, 1, 4, 2, 5 on side 1). A track inside the image is
+  always formatted; one past its end has no ID fields.
+- Drives: the latch's bits 2 and 3 select drive 0 or 1 (bits 0 and 1,
+  /INUSE and /EJECT, select no drive), bit 4 runs the motors and bit 5 picks
+  the side. A drive turns at 300 rpm (200 ms) with a 2 ms index pulse only
+  while a disk is in and the motor bit is on; bytes pass every 32 us.
+  Reading the latch gives /READY (disk in and motor on) and /DISK CHANGE.
+- Chip: restore, seek, step, step in and step out with the four step rates,
+  update and verify (an ID with the track register's number within five
+  index pulses); read and write sector with DRQ, lost data and record not
+  found; read address (which copies the track into the sector register);
+  write track, whose ID and data fields are parsed back into the image's
+  blocks; read track (no data); and force interrupt. The motor-on output
+  starts with a command, spins up for six index pulses when the spin-up
+  bit is clear, and drops nine revolutions after the last command. The
+  state is worked out at each register access from the Z80's cycle count.
+  Not modelled: multiple-sector commands, CRC errors, sector sizes other
+  than 1 KB (so MS-DOS disks cannot be read), and drives 2 and 3.
+- With no disk the chip sees no index pulses, so a read never ends and the
+  firmware's own timeout reports it: "Timed out reading - drive is busy"
+  from the V2.2 ROM, "Rotational Failure On Unit 0" from Greyham's. The
+  command level says "No /RDY signal from /F0" instead.
+- `blockdev` formats one cylinder past an 800-block disk (0 to 80); the
+  image has no room for it, which `--log-io` notes.
 
 Checked with `tests/run.sh` (test 10) on V4.7x and V4.5a:
 - the V2.2 ROM (`rom/ssdcromv.22`): the version `$22`, eight bytes written
-  to Z80 RAM with `DCC_WRITEMEM` and read back with `DCC_READMEM`, and the
-  ROM's own "Record not found" for `/f0`. V4.7x prints "V2.2 disk
-  controller" at boot; on V4.5a, `/h0` gives the ROM's "SCSI bus is in a
-  free state" from the stub 5380.
-- Greyham's HD A.4e (b144): the version `$A4` and "Seek Failure On Unit 0
-  Track 0 Side 0". It does not answer `DCC_READMEM` or `DCC_WRITEMEM` sent
-  from the monitor (open item 9). The DC A.4e build (sw07) gives the same
-  version and message.
+  to Z80 RAM with `DCC_WRITEMEM` and read back with `DCC_READMEM`, the
+  ROM's "Timed out reading" for `/f0` with no disk, and with floppies:
+  booting A01 from `/f0`, copying a file on it, and formatting a blank
+  `/f1` with `blockdev` (four tracks), with both disks checked on the host.
+  V4.7x prints "V2.2 disk controller" at boot; on V4.5a, `/h0` gives the
+  ROM's "SCSI bus is in a free state" from the stub 5380.
+- Greyham's HD A.4e (b144): the version `$A4`, "Rotational Failure On Unit
+  0" with no disk, and the same boot, copy and format. Its drive speed test
+  passes ("Unit 0 Too Fast" until the wait states were changed, open item
+  11). It does not answer `DCC_READMEM` or `DCC_WRITEMEM` sent from the
+  monitor (open item 9). The DC A.4e build (sw07) also boots A01 and
+  copies. At start-up it looks for drives on /INUSE and /EJECT (its units 2
+  and 3, used for `/h0` and `/h1`), finds none, and says "Seek Failure On
+  Unit 3" after the long pause `dc.doc` describes.
 
 The test drives the card from the 1616/OS monitor: `mwb ffffd1 NN` sends a
 command byte, `mwb ffffc1 NN` an argument, and `mdb ffffc1 ffffc1` reads a
@@ -322,15 +362,15 @@ Phases, each testable on its own:
    Greyham's DC firmware or the V2.2 ROM answers `0A` with its version and
    `07`/`08` round-trip Z80 memory. A `--ssdcc-rom FILE` option selects the
    firmware; without it the command level stays.
-2. **WD1772 at sector level.** Type I (restore, seek, step), type II (read
-   and write sector, with DRQ polling, lost data and record not found),
-   type III read address; write track for formatting, parsing the track
-   bytes into sector IDs. Disks stay flat block images; the drive model maps
-   track, side and sector to a block (open item 2). Index pulses and
-   rotation timed in Z80 cycles, so the firmware's speed tests and
-   timeouts see a 300 RPM drive. /READY, /DISK CHANGE and write protect come
-   from the drive model and the control socket. Test: the V2.2 ROM and
-   Greyham's DC boot A01 from `/f0`; `blockdev` formats a blank image.
+2. **WD1772 at sector level (built; see "The emulator today").** Type I
+   (restore, seek, step), type II (read and write sector, with DRQ polling, lost
+   data and record not found), type III read address; write track for
+   formatting, parsing the track bytes into sector IDs. Disks stay flat block
+   images; the drive model maps track, side and sector to a block (open item 2).
+   Index pulses and rotation timed in Z80 cycles, so the firmware's speed tests
+   and timeouts see a 300 RPM drive. /READY, /DISK CHANGE and write protect come
+   from the drive model and the control socket. Test: the V2.2 ROM and Greyham's
+   DC boot A01 from `/f0`; `blockdev` formats a blank image.
 3. **NCR5380 on the card and SCSI disks.** The same chip model as the memory
    board's (phase 3 of `docs/emulator-design.md`), with whole-drive images
    (`--scsi ID=FILE`, `docs/ssdcc-hard-disk.md`). Test: `hdconfig` reads
@@ -385,11 +425,10 @@ level comes next, build phase 1 and disassemble only where the ROM stalls.
    (`docs/ssdcc-hard-disk.md`, "Z80 ROM V2.2: what the code does"). Whether
    the upper ports give DMA access, which the ROM does not use, needs the
    schematic.
-2. How the firmware maps a block number to track, side and sector: Greyham
-   gives the track as block / (sectors per track x sides) but not the side
-   order within a cylinder. The library's images are in block order, so
-   this decides how the FDC model finds a sector. Needs a disassembly or a
-   real disk read on a PC.
+2. Resolved for the V2.2 ROM: block b is cylinder b / 10, side (b % 10) /
+   5, sector (b % 5) + 1 ("The emulator today"). Greyham's firmware reads
+   the same images correctly, so it uses the same order for the 1616/OS
+   units.
 3. Resolved: the three V2.2 dumps are one build (`docs/ssdcc-hard-disk.md`,
    "Z80 ROM V2.2: what the code does"). Previously: they differ
    (`rom/ssdcromv.22` and the
@@ -420,3 +459,15 @@ level comes next, build phase 1 and disassemble only where the ROM stalls.
 10. What reading the latch (`08`) gives in bits 7 to 2. The manual names only
    /DISK CHANGE and /READY; the V2.2 ROM's read-modify-write needs the latch
    bits back. Needs the schematic.
+11. Wait states. The manual says all I/O transactions and ROM reads get
+   one. Greyham's `UTILITYS.DOC` says his drive timing count is "about
+   27775" at 300 rpm, 57.6 T-states for a loop of 51 T-states without
+   waits. A wait on every ROM read and I/O access gives 63 (25,397 counts,
+   which his firmware rejects as "Too Fast"), opcode fetches and I/O 59
+   (27,119, also rejected), opcode fetches only 58 (27,586), which the
+   emulator uses. The schematic (the U6 flip-flop and the ZPAL's pin 13)
+   would settle it.
+12. A disk image cannot hold an unformatted track: every track inside the
+   image reads as formatted (a blank image gives "Invalid block", not a
+   drive error), and the sector order is fixed rather than taken from the
+   last format.

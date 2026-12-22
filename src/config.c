@@ -44,8 +44,8 @@ static const cfg_setting tab[] = {
      "needs 1 or 5); default not linked (0), as 1616/OS polls"},
     {"ssdcc-rom", CFG_PATH, CFG_MACHINE, 0, F(ssdcc_rom), NULL, 0, 0, "--ssdcc-rom FILE",
      "run the SSDCC's own Z80 firmware (a ROM dump or Intel hex file)\n"
-     "instead of the built-in command-level card; experimental: no\n"
-     "floppy or SCSI drives yet (docs/ssdcc-emulation.md)"},
+     "instead of the built-in command-level card; experimental: floppies\n"
+     "only, no SCSI drives yet (docs/ssdcc-emulation.md)"},
     SCSI(0), SCSI(1), SCSI(2), SCSI(3), SCSI(4), SCSI(5), SCSI(6), SCSI(7),
     {"control", CFG_PATH, CFG_HOST, 0, F(control), NULL, 0, 0, "--control PATH",
      "control socket for disk changes and resets (tools/emu1616ctl)"},

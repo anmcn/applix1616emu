@@ -189,6 +189,15 @@ bool ssdcc_attach(int unit, const char *path)
 
 bool ssdcc_busy(void) { return cmd != 0; }
 
+/* A floppy unit's image, for the Z80-level card's drives: the open file, or -1. */
+int ssdcc_floppy(int unit, bool *ro, u32 *nblocks)
+{
+    if (unit < 0 || unit > 1 || units[unit].img.fd < 0) return -1;
+    *ro = units[unit].img.ro;
+    *nblocks = units[unit].img.nblocks;
+    return units[unit].img.fd;
+}
+
 /* Runtime floppy change. path NULL = eject. Returns false with a reason in msg. */
 bool ssdcc_change(int unit, const char *path, char *msg, size_t len)
 {
@@ -203,6 +212,7 @@ bool ssdcc_change(int unit, const char *path, char *msg, size_t len)
     image_describe(&im, d, sizeof d);
     image_close(&u->img);
     u->img = im;
+    wd_disk_changed(unit);
     snprintf(msg, len, "%s: %s", unitname[unit], d);
     fprintf(stderr, "ssdcc %s\n", msg);
     return true;

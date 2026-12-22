@@ -352,9 +352,8 @@ int main(int argc, char **argv)
     if (cfg->ssdcc_irq) ssdcc_set_irq_level(cfg->ssdcc_irq);
     if (cfg->ssdcc_rom) {
         if (!ssdcc_z80_fit(cfg->ssdcc_rom)) return 1;
-        if (cfg->disk[0] || cfg->disk[1] || cfg->scsi[0])
-            fprintf(stderr, "warning: the Z80-level SSDCC has no floppy or SCSI drives yet; "
-                            "fd0, fd1 and /h0 stay empty\n");
+        if (cfg->scsi[0])
+            fprintf(stderr, "warning: the Z80-level SSDCC has no SCSI port yet; /h0 and /h1 stay empty\n");
     }
     if (cfg->smartwatch_time) smartwatch_fit(cfg->smartwatch_time);
     else if (cfg->smartwatch) smartwatch_fit(NULL);

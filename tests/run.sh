@@ -416,15 +416,18 @@ else
     echo "skip Minix test (b067 or b069 not present)"
 fi
 
-# 10. SSDCC at the Z80 level (docs/ssdcc-emulation.md, "Proposed: Z80 level",
-# phase 1): the card's own firmware answers the version command, writes eight
-# bytes into Z80 RAM and reads them back (DCC_WRITEMEM, DCC_READMEM), driven
-# from the monitor. mdb reads its address twice per line (hex and text), so
-# each line shows every other byte. /f0 gets the firmware's own error text from
-# the stub WD1772. Firmware: the Applix V2.2 ROM (rom/ssdcromv.22, not
-# distributed) and Greyham's HD A.4e (b144 /HEX/HDA4E.HEX). Greyham's build
-# does not answer the memory commands typed this slowly (docs/ssdcc-emulation.md,
-# open item 9), so only its version and error text are checked.
+# 10. SSDCC at the Z80 level (docs/ssdcc-emulation.md, "The emulator today"):
+# the card's own firmware on the emulated Z80 and WD1772.
+# a) No disk: the version command, eight bytes written into Z80 RAM and read
+#    back (DCC_WRITEMEM, DCC_READMEM), driven from the monitor, and the
+#    firmware's own error for /f0 with no index pulses. mdb reads its address
+#    twice per line (hex and text), so each line shows every other byte.
+#    Greyham's build does not answer the memory commands typed this slowly
+#    (open item 9), so only its version and error are checked.
+# b) Floppies: boot A01 from /f0, copy a file on it, and format a blank /f1
+#    (four tracks) with blockdev; both disks are then checked on the host.
+# Firmware: the Applix V2.2 ROM (rom/ssdcromv.22, not distributed) and
+# Greyham's HD A.4e (b144 /HEX/HDA4E.HEX).
 K='mwb ffffd1 0a\nmdb ffffc1 ffffc1 >sa:\nmwb ffffd1 08\n'
 for b in 78 00 00 08 de ad be ef 12 34 56 78; do K="${K}mwb ffffc1 $b\n"; done
 K="${K}mwb ffffd1 07\n"
@@ -433,16 +436,34 @@ for i in 1 2 3 4; do K="${K}mdb ffffc1 ffffc1 >sa:\n"; done
 K="${K}dir /f0 >sa: }sa:\n"
 B144=$(ls "$SW"/disks/b144-*.raw 2>/dev/null | head -1)
 [ -z "$B144" ] || python3 tools/disklib.py get "$B144" /HEX/HDA4E.HEX "$T/hda4e.hex" >/dev/null
-for fw in "rom/ssdcromv.22:22 DE BE 12 56 :Record not found" "$T/hda4e.hex:A4 :Seek Failure On Unit 0 Track 0 Side 0"; do
-    f=${fw%%:*} rest=${fw#*:} want=${rest%%:*} err=${rest#*:} ver=${rest%% *}
-    if [ ! -f "$f" ]; then echo "skip Z80-level SSDCC with $(basename "$f") (not present)"; continue; fi
+A01=$(ls "$SW"/disks/a001-*.raw 2>/dev/null | head -1)
+for fw in "rom/ssdcromv.22:22 DE BE 12 56 :Timed out reading" "$T/hda4e.hex:A4 :Rotational Failure On Unit 0"; do
+    f=${fw%%:*} rest=${fw#*:} want=${rest%%:*} err=${rest#*:} ver=${rest%% *} n=$(basename "${fw%%:*}")
+    if [ ! -f "$f" ]; then echo "skip Z80-level SSDCC with $n (not present)"; continue; fi
     : > "$T/z80.txt"
     timeout 200 $EMU --headless --ssdcc-rom "$f" --seconds 60 --keys-at 20 --keys "$K" \
         --serial-a "file:$T/z80.txt" >/dev/null 2>"$T/z80.log"
     got=$(tr -d '\r' < "$T/z80.txt" | sed -n 's/^FFFFC1-\([0-9A-F][0-9A-F]\).*/\1/p' | tr '\n' ' ')
     [ "${got#"$want"}" != "$got" ] ||
-        { echo "FAIL Z80-level SSDCC ($(basename "$f")): version and memory read back \"$got\""; exit 1; }
-    grep -q "$err" "$T/z80.txt" ||
-        { echo "FAIL Z80-level SSDCC ($(basename "$f")): no \"$err\" for /f0"; exit 1; }
-    echo "ok   Z80-level SSDCC ($(basename "$f")): version \$$ver$([ "$want" != "$ver " ] && echo ", Z80 memory write and read"), firmware error text"
+        { echo "FAIL Z80-level SSDCC ($n): version and memory read back \"$got\""; exit 1; }
+    grep -q "$err" "$T/z80.txt" || { echo "FAIL Z80-level SSDCC ($n): no \"$err\" for /f0"; exit 1; }
+    what="version \$$ver"
+    [ "$want" = "$ver " ] || what="$what, Z80 memory write and read"
+    what="$what, \"$err\" with no disk"
+    if [ -n "$A01" ]; then
+        cp "$A01" "$T/z0.raw" && chmod 644 "$T/z0.raw"
+        rm -f "$T/z1.raw" && truncate -s 819200 "$T/z1.raw"
+        timeout 300 $EMU --headless --ssdcc-rom "$f" --fd0 "$T/z0.raw" --fd1 "$T/z1.raw" --seconds 75 --keys-at 30 \
+            --keys 'copy /f0/sys/bootv3 /f0/bin/c2\nblockdev /f1\n0\n4\n\n\n\n ' >/dev/null 2>"$T/z80.log"
+        rm -f "$T/zb.want" "$T/zb.got"
+        python3 tools/disklib.py get "$A01" /SYS/BOOTV3 "$T/zb.want" >/dev/null
+        python3 tools/disklib.py get "$T/z0.raw" /bin/c2 "$T/zb.got" >/dev/null 2>&1 && cmp -s "$T/zb.want" "$T/zb.got" ||
+            { echo "FAIL Z80-level SSDCC ($n): copy on the A01 floppy missing or wrong"; exit 1; }
+        python3 tools/disklib.py check "$T/z0.raw" >/dev/null ||
+            { echo "FAIL Z80-level SSDCC ($n): A01 damaged after the copy"; exit 1; }
+        python3 tools/disklib.py check "$T/z1.raw" 2>&1 | grep -q "volume BLANK" ||
+            { echo "FAIL Z80-level SSDCC ($n): blockdev did not format /f1"; exit 1; }
+        what="$what; boots A01, copy and format ($(sed -n 's/^wd1772: //p' "$T/z80.log"))"
+    fi
+    echo "ok   Z80-level SSDCC ($n): $what"
 done

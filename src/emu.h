@@ -145,6 +145,17 @@ bool ssdcc_z80_eirq(void);
 void ssdcc_z80_clear_eirq(void);
 void ssdcc_z80_report(void);
 
+int ssdcc_floppy(int unit, bool *ro, u32 *nblocks); /* floppy image fd, or -1 */
+
+/* ---- wd1772.c: the card's floppy controller and drives (Z80 level) ---- */
+u8 wd_read(int reg, u64 z80_cycles);
+void wd_write(int reg, u8 v, u64 z80_cycles);
+void wd_latch(u8 latch, u64 z80_cycles);   /* drive select, motor, side */
+u8 wd_drive_status(u64 z80_cycles);        /* latch read bits 1-0 */
+void wd_disk_changed(int unit);
+void wd_reset(void);
+void wd_report(void);
+
 /* ---- ncr5380.c: memory board SCSI ---- */
 void ncr_init(void);
 void ncr_set_present(bool fitted); /* the memory board is fitted */

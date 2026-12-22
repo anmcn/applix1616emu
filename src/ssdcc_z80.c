@@ -2,15 +2,22 @@
  * firmware runs on an emulated Z80 (vendor/z80) instead of the command-level
  * model in ssdcc.c. Phase 1 of docs/ssdcc-emulation.md, "Proposed: Z80
  * level": the Z80 at 8 MHz, the EPROM, RAM0, the drive select latch, the
- * input port and the two one-byte handshake latches. The WD1772 and the
- * card's NCR5380 are stubs that find no drive and no SCSI target, and the
- * Z8530 is not fitted.
+ * input port and the two one-byte handshake latches; the WD1772 and its two
+ * drives (wd1772.c, phase 2) serve the fd0 and fd1 images. The card's NCR5380
+ * is a stub that finds no SCSI target, and the Z8530 is not fitted.
  *
- * Z80 memory (card manual, section 2): EPROM at 0000-5FFF with one wait
- * state, RAM0 (8 KB) at 6000-7FFF and again at 8000-FFFF while the latch's
+ * Z80 memory (card manual, section 2): EPROM at 0000-5FFF, RAM0 (8 KB) at 6000-7FFF and again at 8000-FFFF while the latch's
  * BANK bit is low; with BANK high 8000-FFFF is RAM1, which a standard card
- * does not have. I/O (one wait state): the ZPAL decodes A7-A5, and 00-1F is
- * split into 8-port blocks:
+ * does not have.
+ *
+ * Wait states: the manual says all I/O and ROM reads get one, which makes
+ * Greyham's drive speed loop 63 T-states and the drive "Too Fast". His
+ * UTILITYS.DOC gives about 27775 counts for 300 rpm, 57.6 T-states for that
+ * 51 T-state loop, which only a wait on each opcode fetch from the EPROM fits
+ * (58 T-states, 27586 counts). So only M1 cycles from the EPROM wait here
+ * (docs/ssdcc-emulation.md, open item 11).
+ *
+ * I/O: the ZPAL decodes A7-A5, and 00-1F is split into 8-port blocks:
  *   00 PORT   read: bit 0 SCOMMAND, 1 ZRXRDY, 2 ZTXRDY, 3 diagnostic switch (high = off)
  *   08 LATCH  write: drive select latch (bit 6 BANK); read: the latch's bits
  *             7-2, then /DISK CHANGE (bit 1) and /READY (bit 0)
@@ -44,8 +51,6 @@ static u8 to_z80, to_68k;  /* the two handshake latches */
 static bool to_z80_full, to_68k_full, cmdflag;
 static bool eirq;          /* EIRQ1 towards the 68000 */
 static u64 z80_base;       /* Z80 cycles before the last reset */
-static u8 fdc_reg[4];      /* WD1772 stub: status/command, track, sector, data */
-static u8 fdc_status;
 static u64 port_log[256];  /* --log-io: accesses per port, for the report */
 
 #define BANK 0x40
@@ -53,7 +58,7 @@ static u64 port_log[256];  /* --log-io: accesses per port, for the report */
 static uint8_t mem_read(void *u, uint16_t a)
 {
     (void)u;
-    if (a < ROMSZ) { cpu.cyc++; return rom[a]; }
+    if (a < ROMSZ) return rom[a];
     if (a < 0x8000 || !(latch & BANK)) return ram0[a & (RAMSZ - 1)];
     return 0xFF; /* RAM1 not fitted */
 }
@@ -65,55 +70,42 @@ static void mem_write(void *u, uint16_t a, uint8_t v)
     if (a < 0x8000 || !(latch & BANK)) ram0[a & (RAMSZ - 1)] = v;
 }
 
-/* WD1772 stub: no drive. Every command ends at once with a seek error or
- * record not found (bit 4), so the firmware reports a drive error instead of
- * waiting. Phase 2 replaces this with a model of the chip and drives. */
-static u8 fdc_in(u8 r)
-{
-    if (r == 0) return fdc_status;
-    return fdc_reg[r];
-}
-
-static void fdc_out(u8 r, u8 v)
-{
-    fdc_reg[r] = v;
-    if (r == 0) fdc_status = (v & 0xF0) == 0xD0 ? 0x00 : 0x10; /* force interrupt: idle */
-}
+static u64 zclock(void) { return z80_base + cpu.cyc; }
 
 static uint8_t port_in(z80 *z, uint8_t p)
 {
-    z->cyc++;
     port_log[p]++;
     u8 v = 0xFF;
     if (p >= 0x80) v = 0xFF;
     else if (p >= 0x60) v = 0xFF;          /* Z8530: not fitted */
-    else if (p >= 0x40) v = fdc_in(p & 3);
+    else if (p >= 0x40) v = wd_read(p & 3, zclock());
     else if (p >= 0x20) v = 0x00;          /* NCR5380: nothing on the bus, no BSY */
     else switch (p >> 3) {
         /* Bit 3 high: diagnostic switch off (V2.2 at 05FF runs its chip and RAM test loop while it is low). */
         case 0: v = (cmdflag ? 1 : 0) | (to_z80_full ? 2 : 0) | (to_68k_full ? 0 : 4) | 0xF8; break;
         /* The V2.2 ROM changes the latch by reading it back (IN, SET or RES, OUT),
-         * so bits 7-2 read as written; bits 1 and 0 are /DISK CHANGE and /READY,
-         * high with no drive. */
-        case 1: v = (latch & 0xFC) | 0x03; break;
+         * so bits 7-2 read as written; bits 1 and 0 are /DISK CHANGE and /READY. */
+        case 1: v = (latch & 0xFC) | wd_drive_status(zclock()); break;
         case 2: break;                     /* ZCLRINT: interrupts from the 68000 are edges here */
         case 3: v = to_z80; to_z80_full = false; break;
         }
     if (g_log_io && p < 0x20 && p >> 3 != 0) emu_log("Z80 in %02x -> %02x (pc %04x)", p, v, z->pc);
+    static u8 last_fdc[4] = {0xFF, 0xFF, 0xFF, 0xFF}; /* FDC reads are logged when they change */
+    if (g_log_io && p >= 0x40 && p < 0x60 && v != last_fdc[p & 3])
+        emu_log("Z80 in %02x -> %02x (pc %04x)", p, last_fdc[p & 3] = v, z->pc);
     return v;
 }
 
 static void port_out(z80 *z, uint8_t p, uint8_t v)
 {
-    z->cyc++;
     port_log[p]++;
     if (g_log_io && (p < 0x20 || p >= 0x40)) emu_log("Z80 out %02x <- %02x (pc %04x)", p, v, z->pc);
     if (p >= 0x80 || p >= 0x60) return;
-    if (p >= 0x40) { fdc_out(p & 3, v); return; }
+    if (p >= 0x40) { wd_write(p & 3, v, zclock()); return; }
     if (p >= 0x20) return;
     switch (p >> 3) {
     case 0: break;
-    case 1: latch = v; break;
+    case 1: latch = v; wd_latch(v, zclock()); break;
     case 2: eirq = !(v & 1); break;
     case 3: to_68k = v; to_68k_full = true; break;
     }
@@ -174,7 +166,7 @@ static void z80_reset(void)
     cpu.port_out = port_out;
     latch = 0;
     to_z80_full = to_68k_full = cmdflag = eirq = false;
-    fdc_status = 0;
+    wd_reset();
 }
 
 bool ssdcc_z80_fit(const char *rom_path)
@@ -193,7 +185,15 @@ void ssdcc_z80_advance(void)
 {
     if (!fitted) return;
     u64 target = (u64)((unsigned __int128)emu_now() * Z80_HZ / g_cpu_hz);
-    while (z80_base + cpu.cyc < target) z80_step(&cpu);
+    while (z80_base + cpu.cyc < target) {
+        /* One wait state on each opcode fetch (M1) from the EPROM: two for a
+         * prefixed instruction. See the header for why not on every ROM read. */
+        if (!cpu.halted && cpu.pc < ROMSZ) {
+            u8 op = rom[cpu.pc];
+            cpu.cyc += 1 + (op == 0xCB || op == 0xDD || op == 0xED || op == 0xFD);
+        }
+        z80_step(&cpu);
+    }
 }
 
 u8 ssdcc_z80_read(u32 a)
@@ -238,6 +238,7 @@ void ssdcc_z80_report(void)
 {
     if (!fitted) return;
     fprintf(stderr, "ssdcc: Z80 at %04x after %llu cycles\n", cpu.pc, (unsigned long long)(z80_base + cpu.cyc));
+    wd_report();
     if (!g_log_io) return;
     for (int p = 0; p < 256; p++)
         if (port_log[p]) fprintf(stderr, "ssdcc: Z80 port %02x: %llu accesses\n", p, (unsigned long long)port_log[p]);
