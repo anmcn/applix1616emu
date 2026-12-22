@@ -301,7 +301,8 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
   bitmap buffer limit (20,000 bytes) allows 160,000 blocks per partition.
   `tools/disklib.py` reads partitions as `IMAGE@N`, lists the table with
   `parts` and builds a drive from file system images with `mkscsi`. Its
-  `mkfs` builds a file system image from a host directory tree.
+  `mkfs` builds a file system image from a host directory tree, and `mkminix` a
+  Minix root from a Minix prototype file (`docs/howto/minix.md`).
 - **No drive attached.** With the board fitted and no drive, the driver
   prints its selection and partition table errors at boot, then "SCSI disk
   code installed" anyway; `/s0` then gives "Bad block device". This follows

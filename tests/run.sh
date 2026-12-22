@@ -294,3 +294,37 @@ if [ -f "$A26" ] && [ -f "$B176" ]; then
 else
     echo "skip hard disk reset test (A26 or B176 zip not present)"
 fi
+
+# 9. Applix Minix (docs/howto/minix.md): build /h0 (the Minix tree, a 1616/OS
+# file system) with disklib mkfs and the Minix root on /h1 with disklib
+# mkminix, then boot Minix on an unexpanded 1616 with the SSDCC interrupt on
+# level 1. Without the interrupt Minix's disk task waits after its first read.
+B067=$SW/disks/b067-2-minix-boot-disk-source.raw
+B069=$SW/disks/b069-4-minix-executables.raw
+if [ -f "$B067" ] && [ -f "$B069" ]; then
+    DL="python3 tools/disklib.py"
+    X=$T/mx
+    mkdir -p "$X/tree/commands"
+    $DL get "$B067" / "$X/tree/minix" >/dev/null && $DL get "$B069" / "$X/b069" >/dev/null ||
+        { echo "FAIL Minix: get"; exit 1; }
+    for f in "$X"/b069/*.XREL.Z; do
+        gzip -dc "$f" > "$X/tree/commands/$(basename "$f" .Z | tr A-Z a-z)"
+    done
+    gzip -dc "$X/tree/minix/MUSTER/HELPFILE.Z" > "$X/tree/minix/MUSTER/helpfile"
+    sed -i 's/^floppy -u041\r$/floppy -u3\r/' "$X/tree/minix/BOOT/MINIX.CONFIG"
+    $DL mkfs "$X/h0.img" "$X/tree" --blocks 8192 --name minixhd >/dev/null ||
+        { echo "FAIL Minix: mkfs"; exit 1; }
+    $DL mkminix "$X/h1.img" "$X/tree/minix/MUSTER/PROTO.FULL" --map /minix="$X/tree/minix" \
+        --map /commands="$X/tree/commands" --time 0 >/dev/null 2>"$X/warn.txt" ||
+        { echo "FAIL Minix: mkminix"; cat "$X/warn.txt"; exit 1; }
+    [ "$(grep -c warning "$X/warn.txt")" -eq 5 ] ||
+        { echo "FAIL Minix: expected 5 missing sources (ar, make, true, prof, stevie)"; exit 1; }
+    $DL ls "$X/h1.img" /etc/ttys | grep -q ' 4 ' || { echo "FAIL Minix: /etc/ttys not on the root"; exit 1; }
+    A='assign /minix /h0/minix\nassign /commands /h0/commands\n'
+    timeout 200 $EMU --headless --ram-exp 0 --hd0 "$X/h0.img" --hd1 "$X/h1.img" --ssdcc-irq 1 --seconds 40 \
+        --keys-at 8 --keys "${A}cd /minix/boot\nminix\n" --dump-fb "$T/minix.ppm" 2>/dev/null
+    check_screen minix "$T/minix.ppm" 0 "Minix login"
+    echo "ok   Minix: root built by disklib mkminix, boots to login with the SSDCC interrupt"
+else
+    echo "skip Minix test (b067 or b069 not present)"
+fi

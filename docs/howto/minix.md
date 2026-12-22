@@ -53,45 +53,46 @@ done
 gzip -dc $M/tree/minix/MUSTER/HELPFILE.Z > $M/tree/minix/MUSTER/helpfile
 ```
 
-2. Fix the two configuration files. `PROTO.FULL` lists `ar`, `make`,
-   `true`, the profiler and `stevie`, which are not on the disks, so remove
-   their lines. `MINIX.CONFIG` boots from `/f0`; change it so the root is
-   unit 3, `/h1`. Both files have CRLF line ends, and the edits keep them:
+2. `MINIX.CONFIG` boots from `/f0`; change it so the root is unit 3, `/h1`.
+   The file has CRLF line ends, and the edit keeps them:
 
 ```sh
-P=$M/tree/minix/MUSTER/PROTO.FULL
-grep -v -E '/commands/(ar|make|true)\.xrel|/minix/(profiler|vi)/' \
-    $P > $P.new
-mv $P.new $P
 sed -i 's/^floppy -u041\r$/floppy -u3\r/' $M/tree/minix/BOOT/MINIX.CONFIG
 ```
 
 3. Build `/h0`, a 1616/OS file system holding `/minix` and `/commands`
-   (about 1.9 MB, too large for a floppy). Then make a blank 4 MB `/h1` for
-   the Minix root (`PROTO.FULL` asks for 4,095 blocks):
+   (about 1.9 MB, too large for a floppy). The 1616/OS side of Minix (the
+   `minix` loader and the boot files) is read from here:
 
 ```sh
 python3 tools/disklib.py mkfs $M/h0.img $M/tree --blocks 8192 \
     --name minixhd
-truncate -s 4M $M/h1.img
 ```
 
-4. Build the Minix root on `/h1` with `mkfs1616` under 1616/OS. The paths in
-   `PROTO.FULL` start with `/minix` and `/commands`, so assign them first.
-   `mkfs1616` prints nothing and takes over 90 emulated seconds (about 5,100
-   block reads and 6,100 writes); give it 200. A run cut short leaves a root
-   without `/etc`, and Minix then hangs in `init` ("Init can't open
-   /etc/ttys"). Check the super block magic, `137f` at byte 1040, and keep a
-   copy, because booting Minix writes to the root:
+4. Build the Minix root for `/h1` from `PROTO.FULL`. `disklib.py mkminix`
+   does what Minix's `mkfs1616` does, block for block, in well under a
+   second. The prototype's sources under `/minix` and `/commands` come from
+   the tree; the others (`rc`, `ttys` and so on) from beside the prototype.
+   It warns about the five sources not on the disks (`ar`, `make`, `true`,
+   the profiler and `stevie`) and enters them as empty files, as `mkfs1616`
+   does. Keep a copy, because booting Minix writes to the root:
 
 ```sh
-A='assign /minix /h0/minix\nassign /commands /h0/commands\n'
-./build/emu1616 --headless --hd0 $M/h0.img --hd1 $M/h1.img --seconds 200 \
-    --keys-at 8 \
-    --keys "${A}cd /minix/muster\n/minix/applix/mkfs1616 -f3 proto.full\n"
-xxd -s 1040 -l 4 $M/h1.img      # 00000410: 0000 137f
+python3 tools/disklib.py mkminix $M/h1.img \
+    $M/tree/minix/MUSTER/PROTO.FULL \
+    --map /minix=$M/tree/minix --map /commands=$M/tree/commands
 cp $M/h1.img $M/h1-fresh.img
+python3 tools/disklib.py ls $M/h1.img /etc      # rc, ttys, passwd, ...
 ```
+
+   The same root can be built under 1616/OS, as the install notes describe:
+   on a blank 4 MB `/h1` (`truncate -s 4M`), after the two `assign` commands
+   below, `cd /minix/muster` and `/minix/applix/mkfs1616 -f3 proto.full`.
+   It prints nothing and needs about 150 emulated seconds (5,100 block reads
+   and 6,100 writes); a run cut short leaves a root without `/etc`, and Minix
+   then hangs in `init` ("Init can't open /etc/ttys"). Its image differs
+   from `mkminix`'s only in garbage bytes: the super block after the magic
+   and the end of the last block, which it never clears.
 
 5. Start Minix in a window, and type the commands below at the 1616/OS
    prompt. After about 10 seconds the Minix banner and `login:` appear; log
@@ -111,6 +112,7 @@ minix
    A headless check: the screen dump at 40 s shows the banner and `login:`.
 
 ```sh
+A='assign /minix /h0/minix\nassign /commands /h0/commands\n'
 ./build/emu1616 --headless --ram-exp 0 --hd0 $M/h0.img --hd1 $M/h1.img \
     --ssdcc-irq 1 --seconds 40 --keys-at 8 \
     --keys "${A}cd /minix/boot\nminix\n" --dump-fb $M/login.ppm

@@ -201,15 +201,18 @@ Setting up, by the hard disk route in b066 `minix.install`:
   removes them, and `nomarch` unpacks the result.
 - The b069 executables and b067's `HELPFILE.Z` are `compress` files; `gzip -d`
   unpacks them on the host.
-- No Minix root disk is in the library. `mkfs1616 -f3 proto.full`, run under
-  1616/OS, builds one on `/h1` from `/minix` and `/commands`, which
-  `disklib.py mkfs` puts on a `/h0` image (about 1.9 MB, too large for a
-  floppy). `proto.full` names `ar`, `make`, `true`, the profiler and
-  `stevie`, which are not on the disks; their lines must be removed. Then
+- No Minix root disk is in the library. `disklib.py mkminix` builds one from
+  `proto.full` on the host, block for block as Minix's `mkfs1616` does under
+  1616/OS. The sources come from `/minix` and `/commands`, which `disklib.py
+  mkfs` also puts on a `/h0` image (about 1.9 MB, too large for a floppy) for
+  the 1616/OS side. `proto.full` names `ar`, `make`, `true`, the profiler and
+  `stevie`, which are not on the disks; both tools enter them as empty files.
   `minix.config` needs `floppy -u3` for a root on `/h1`.
-- `mkfs1616` takes over 90 emulated seconds and prints nothing. Cut short, it
-  leaves a root without `/etc`, and `init` then hangs after printing "Init
-  can't open /etc/ttys" to a console that cannot show it.
+- `mkfs1616` itself takes about 150 emulated seconds and prints nothing. Cut
+  short, it leaves a root without `/etc`, and `init` then hangs after printing
+  "Init can't open /etc/ttys" to a console that cannot show it. It leaves
+  stack garbage after the super block's magic and in the last block, which
+  `mkminix` writes as zeros; every other block is the same.
 
 ## Open items
 

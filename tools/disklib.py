@@ -19,6 +19,10 @@ running the emulator. Python 3 standard library only.
   disklib.py check IMAGE...                read every file; report damage
   disklib.py parts DRIVE                   partition table of a SCSI drive image
   disklib.py mkscsi OUT FSIMAGE...         build a SCSI drive image, one partition each
+  disklib.py mkminix OUT PROTO [--map /PREFIX=DIR]... [--time SECONDS]
+      build a Minix V1 file system from a Minix mkfs prototype file, as
+      Applix Minix's mkfs1616 does; sources under /PREFIX come from host
+      directory DIR, relative ones from beside PROTO (names in any case)
   disklib.py mkfs OUT DIR [--blocks N] [--name VOL]
       build a 1616/OS file system image of N 1 KB blocks (default 800, a
       floppy) holding the host directory tree DIR; names are upper-cased
@@ -34,6 +38,9 @@ bitmap start, directory start, directory blocks, removable, boot block), a
 contiguous run of blocks of 64-byte entries. A file's entry points at a
 contiguous run of block-map blocks, each holding 512 block numbers; small
 V4.2 files may list their first four blocks in the entry instead.
+
+ls, get, check and find also read Minix V1 file systems (Applix Minix),
+recognised by the super block magic.
 
 SCSI drive images (memory board, scsidvr.c and scsiutil.c on the support
 disks): 512-byte sectors. Sector 0 starts with sixteen little-endian longs,
@@ -394,13 +401,16 @@ def cmd_work(args):
 
 
 def fmt(path, e):
-    size = f"{e.size} blk" if e.is_dir else str(e.size)
+    if hasattr(e, "size_text"):
+        size = e.size_text()
+    else:
+        size = f"{e.size} blk" if e.is_dir else str(e.size)
     return f"{e.attrs()} {size:>9} {e.date_text():19} {path}{'/' if e.is_dir else ''}"
 
 
 def cmd_ls(args):
     label, data = resolve(args["pos"][0], args)
-    d = Disk(data, label)
+    d = open_disk(data, label)
     where = args["pos"][1] if len(args["pos"]) > 1 else "/"
     e = d.lookup(where)
     if not e.is_dir:
@@ -425,7 +435,7 @@ def cmd_find(args):
     for ident in sorted(index, key=sort_key):
         with open(os.path.join(lib, index[ident]["file"]), "rb") as f:
             try:
-                d = Disk(f.read(), ident)
+                d = open_disk(f.read(), ident)
                 for p, e in d.walk():
                     if fnmatch.fnmatch(e.name.lower(), pat) or fnmatch.fnmatch(p.lower(), pat):
                         print(f"{ident:6} {fmt(p, e)}")
@@ -436,7 +446,7 @@ def cmd_find(args):
 
 def cmd_get(args):
     label, data = resolve(args["pos"][0], args)
-    d = Disk(data, label)
+    d = open_disk(data, label)
     path = args["pos"][1]
     e = d.lookup(path)
     out = args["pos"][2] if len(args["pos"]) > 2 else os.path.basename(path.rstrip("/")) or d.volume
@@ -472,7 +482,7 @@ def cmd_check(args):
     for spec in args["pos"]:
         try:
             label, data = resolve(spec, args)
-            d = Disk(data, label)
+            d = open_disk(data, label)
             n = 0
             for p, e in d.walk():
                 if not e.is_dir:
@@ -624,10 +634,339 @@ def cmd_mkfs(args):
     print(f"{out}: {nblocks} blocks, {used} used")
     return 0
 
+# ---- Minix V1 file system (Applix Minix: b066 to b069, docs/howto/minix.md) ----
+#
+# Block 0 boot (unused), 1 super block, then the inode map, the zone map, the
+# inodes (32 bytes each, inode 1 first) and the data zones. One zone is one
+# 1 KB block here. All fields big-endian; the maps are 32-bit words with bit
+# n of a word as 1 << n, as the 68000 build of mkfs1616 writes them.
+
+MINIX_MAGIC = 0x137F
+I_TYPE, I_DIR, I_REG, I_BLK, I_CHR = 0o170000, 0o040000, 0o100000, 0o060000, 0o020000
+MINIX_INODE, MINIX_DIRENT, MINIX_NDIRECT = 32, 16, 7
+
+
+def is_minix(data):
+    return len(data) >= 2 * BLK and struct.unpack(">I", data[1040:1044])[0] == MINIX_MAGIC
+
+
+class MinixEntry:
+    def __init__(self, name, ino, raw):
+        self.name, self.ino = name, ino
+        (self.mode, self.uid, self.size, self.mtime, self.gid, self.nlinks) = struct.unpack(">HHIIBB", raw[:14])
+        self.zones = struct.unpack(">9H", raw[14:32])
+
+    @property
+    def is_dir(self):
+        return self.mode & I_TYPE == I_DIR
+
+    def size_text(self):
+        if self.mode & I_TYPE in (I_BLK, I_CHR):
+            return f"{self.zones[0] >> 8},{self.zones[0] & 255}"
+        return str(self.size)
+
+    def attrs(self):
+        t = {I_DIR: "d", I_REG: "-", I_BLK: "b", I_CHR: "c"}.get(self.mode & I_TYPE, "?")
+        bits = "".join(c if self.mode & (1 << (8 - i)) else "-" for i, c in enumerate("rwxrwxrwx"))
+        if self.mode & 0o4000:
+            bits = bits[:2] + "s" + bits[3:]
+        return t + bits
+
+    def date_text(self):
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(self.mtime))
+
+
+class MinixDisk:
+    def __init__(self, data, name="image"):
+        self.data, self.name = data, name
+        (self.ninodes, self.nzones, imap, zmap, self.first, logz, _, magic) = struct.unpack(
+            ">6HIi", data[1024:1044])
+        if magic != MINIX_MAGIC or logz != 0:
+            raise FsError(f"{name}: no Minix file system (or zones larger than a block)")
+        self.inode_start = 2 + imap + zmap
+        self.root = self.inode(1, "/")
+        self.volume = "minix"
+
+    def inode(self, n, name):
+        if not 0 < n <= self.ninodes:
+            raise FsError(f"inode {n} out of range")
+        o = self.inode_start * BLK + (n - 1) * MINIX_INODE
+        return MinixEntry(name, n, self.data[o:o + MINIX_INODE])
+
+    def block(self, z):
+        if not (self.first <= z < self.nzones) or (z + 1) * BLK > len(self.data):
+            raise FsError(f"zone {z} out of range")
+        return self.data[z * BLK:(z + 1) * BLK]
+
+    def zones_of(self, e):
+        n = (e.size + BLK - 1) // BLK
+        zs = list(e.zones[:MINIX_NDIRECT])
+        if n > MINIX_NDIRECT and e.zones[7]:
+            zs += struct.unpack(">512H", self.block(e.zones[7]))
+        if n > MINIX_NDIRECT + 512 and e.zones[8]:
+            for z in struct.unpack(">512H", self.block(e.zones[8])):
+                zs += struct.unpack(">512H", self.block(z)) if z else [0] * 512
+        return zs[:n]
+
+    def read(self, e):
+        if e.mode & I_TYPE not in (I_REG, I_DIR):
+            return b""
+        return b"".join(self.block(z) if z else bytes(BLK) for z in self.zones_of(e))[:e.size]
+
+    def entries(self, d):
+        raw = self.read(d)
+        out = []
+        for i in range(0, len(raw) - MINIX_DIRENT + 1, MINIX_DIRENT):
+            (ino,) = struct.unpack(">H", raw[i:i + 2])
+            name = raw[i + 2:i + 16].split(b"\0", 1)[0].decode("latin-1")
+            if ino and name not in (".", ".."):
+                out.append(self.inode(ino, name))
+        return out
+
+    def lookup(self, path):
+        e = self.root
+        for part in [p for p in path.split("/") if p]:
+            if not e.is_dir:
+                raise FsError(f"{path}: {e.name} is not a directory")
+            for c in self.entries(e):
+                if c.name == part:
+                    e = c
+                    break
+            else:
+                raise FsError(f"{path}: not found")
+        return e
+
+    def walk(self, d=None, prefix=""):
+        for e in self.entries(d or self.root):
+            p = f"{prefix}/{e.name}"
+            yield p, e
+            if e.is_dir:
+                yield from self.walk(e, p)
+
+
+def open_disk(data, label):
+    """A 1616/OS or Minix file system, by its contents."""
+    return MinixDisk(data, label) if is_minix(data) else Disk(data, label)
+
+
+def host_file(path, maps, protodir):
+    """A prototype file's source path -> host path, matching names in any case.
+    Paths starting with a --map prefix go to its directory; other absolute paths
+    are not found; relative ones are relative to the prototype's directory."""
+    if path.startswith("/"):
+        for prefix, d in sorted(maps, key=lambda m: -len(m[0])):
+            p = prefix.rstrip("/").lower()
+            if path.lower() == p or path.lower().startswith(p + "/"):
+                base, rest = d, path[len(p):]
+                break
+        else:
+            return None
+    else:
+        base, rest = protodir, path
+    for part in [p for p in rest.split("/") if p]:
+        try:
+            names = os.listdir(base)
+        except OSError:
+            return None
+        hit = part if part in names else next((n for n in names if n.lower() == part.lower()), None)
+        if hit is None:
+            return None
+        base = os.path.join(base, hit)
+    return base if os.path.isfile(base) else None
+
+
+def build_minix(proto_path, maps, now):
+    """Minix V1 file system from a prototype file, block for block as Applix
+    Minix's mkfs1616 builds it (b067 APPLIX/mkfs1616.c): same allocation order,
+    directories stamped with 'now', files with time 0. A source that cannot be
+    found gives an empty file and a warning, as mkfs1616 does. Returns the
+    image and the warnings."""
+    with open(proto_path, "rb") as f:
+        lines = [ln.replace(b"\r", b"").decode("latin-1").split() for ln in f.read().split(b"\n")]
+    it = iter(lines)
+    nxt = lambda: next(it)  # noqa: E731
+    protodir = os.path.dirname(os.path.abspath(proto_path))
+    warnings = []
+    nxt()  # boot block line
+    blocks, inodes = (int(x) for x in nxt()[:2])
+    if blocks > 32000:
+        raise FsError("mkminix: block count too large (mkfs1616 allows 32000)")
+    img = bytearray(blocks * BLK)
+    # mkfs1616 first checks the device by writing two ints to the last block;
+    # they stay unless that block is allocated (the rest of it is stack garbage).
+    img[(blocks - 1) * BLK:(blocks - 1) * BLK + 8] = struct.pack(">ii", 0x3245, 0x11FF)
+    bs = 8192
+    imap, zmap = (inodes + bs) // bs, (blocks + bs - 1) // bs
+    ioff = imap + zmap + 2
+    initblks = ioff + (inodes + BLK // MINIX_INODE - 1) // (BLK // MINIX_INODE)
+    first, zoff = initblks, initblks - 1
+    img[BLK:BLK + 20] = struct.pack(">6HIi", inodes, blocks, imap, zmap, first, 0,
+                                    (7 + 512 + 512 * 512) * BLK, MINIX_MAGIC)
+
+    def setbits(block, bit, count):
+        for i in range(bit, bit + count):
+            w, s = divmod(i, 32)
+            img[block * BLK + w * 4 + 3 - s // 8] |= 1 << (s % 8)
+
+    inode_map, zone_map = 2, 3
+    for nbits, mapblk, allocated in ((inodes + 1, inode_map, None), (blocks - first + 1, None, zmap)):
+        residual = nbits % (8 * BLK) or 8 * BLK
+        needed = (nbits + bs - 1) >> 13
+        if mapblk is not None:
+            zone_map += needed - 1
+            setbits(mapblk + needed - 1, residual, 8 * BLK - residual)
+        else:
+            setbits(zone_map + needed - 1, residual, 8 * BLK - residual)
+            if needed != allocated:
+                setbits(zone_map + allocated - 1, 0, bs)
+    setbits(zone_map, 0, 1)
+    setbits(inode_map, 0, 1)
+    state = {"zone": first, "inode": 1}
+
+    def ino_off(n):
+        return ioff * BLK + (n - 1) * MINIX_INODE
+
+    def get(n, fmt, at):
+        return struct.unpack_from(fmt, img, ino_off(n) + at)[0]
+
+    def put(n, fmt, at, v):
+        struct.pack_into(fmt, img, ino_off(n) + at, v)
+
+    def alloc_inode(mode, uid, gid):
+        n = state["inode"]
+        state["inode"] += 1
+        if n >= inodes:
+            raise FsError("mkminix: file system does not have enough inodes")
+        put(n, ">H", 0, mode)
+        put(n, ">H", 2, uid)
+        put(n, ">B", 12, gid & 255)
+        setbits(inode_map, n, 1)
+        return n
+
+    def alloc_zone():
+        z = state["zone"]
+        state["zone"] += 1
+        if z + 1 > blocks:
+            raise FsError("mkminix: file system not big enough for all the files")
+        img[z * BLK:(z + 1) * BLK] = bytes(BLK)
+        setbits(zone_map, z - zoff, 1)
+        return z
+
+    def add_zone(n, z, nbytes, t):
+        put(n, ">I", 4, get(n, ">I", 4) + nbytes)
+        put(n, ">I", 8, t)
+        for k in range(MINIX_NDIRECT):
+            if get(n, ">H", 14 + 2 * k) == 0:
+                put(n, ">H", 14 + 2 * k, z)
+                return
+        if get(n, ">H", 14 + 14) == 0:
+            put(n, ">H", 14 + 14, alloc_zone())
+        ind = get(n, ">H", 14 + 14)
+        for i in range(512):
+            if struct.unpack_from(">H", img, ind * BLK + 2 * i)[0] == 0:
+                struct.pack_into(">H", img, ind * BLK + 2 * i, z)
+                return
+        raise FsError("mkminix: file has grown beyond single indirect")
+
+    def enter_dir(parent, name, child):
+        for k in range(MINIX_NDIRECT):
+            z = get(parent, ">H", 14 + 2 * k)
+            if z == 0:
+                z = alloc_zone()
+                put(parent, ">H", 14 + 2 * k, z)
+            for i in range(BLK // MINIX_DIRENT):
+                o = z * BLK + i * MINIX_DIRENT
+                if struct.unpack_from(">H", img, o)[0] == 0:
+                    raw = name.encode("latin-1")[:14]
+                    img[o:o + MINIX_DIRENT] = struct.pack(">H", child) + raw.ljust(14, b"\0")
+                    return
+        raise FsError(f"mkminix: directory inode {parent} is full; cannot enter {name}")
+
+    def incr(n, fmt, at, by):
+        put(n, fmt, at, get(n, fmt, at) + by)
+
+    def mode_con(p):
+        mode = int(p[3:6], 8)
+        mode += {"d": I_DIR, "b": I_BLK, "c": I_CHR, "-": I_REG}.get(p[0], 0)
+        mode += 0o4000 if p[1] == "u" else 0
+        mode += 0o2000 if p[2] == "g" else 0
+        return mode
+
+    def eat_dir(parent):
+        while True:
+            tok = nxt()
+            if not tok:
+                continue
+            if tok[0].startswith("$"):
+                return
+            name, mode = tok[0], tok[1]
+            n = alloc_inode(mode_con(mode), int(tok[2]), int(tok[3]))
+            enter_dir(parent, name, n)
+            incr(parent, ">I", 4, MINIX_DIRENT)
+            incr(n, ">B", 13, 1)
+            if mode[0] == "d":
+                z = alloc_zone()
+                add_zone(n, z, 32, now)
+                enter_dir(n, ".", n)
+                enter_dir(n, "..", parent)
+                incr(parent, ">B", 13, 1)
+                incr(n, ">B", 13, 1)
+                eat_dir(n)
+            elif mode[0] in "bc":
+                major, minor, size = (int(x) for x in tok[4:7])
+                add_zone(n, (major << 8) | minor, BLK * size, now)
+            else:
+                src = host_file(tok[4], maps, protodir) if len(tok) > 4 else None
+                if src is None:
+                    warnings.append(f"cannot find {tok[4] if len(tok) > 4 else '(no source)'} for {name}; "
+                                    "entered empty")
+                    continue
+                with open(src, "rb") as f:
+                    data = f.read()
+                for i in range(0, len(data), BLK):
+                    chunk = data[i:i + BLK]
+                    z = alloc_zone()
+                    img[z * BLK:z * BLK + len(chunk)] = chunk
+                    add_zone(n, z, len(chunk), 0)
+
+    rmode, ruid, rgid = nxt()[:3]
+    root = alloc_inode(mode_con(rmode), int(ruid), int(rgid))
+    z = alloc_zone()
+    add_zone(root, z, 32, now)
+    enter_dir(root, ".", root)
+    enter_dir(root, "..", root)
+    incr(root, ">B", 13, 2)
+    try:
+        eat_dir(root)
+    except StopIteration:
+        raise FsError(f"mkminix: {proto_path}: unexpected end of file") from None
+    return img, warnings, state["zone"] - first, state["inode"] - 1
+
+
+def cmd_mkminix(args):
+    out, proto = args["pos"][0], args["pos"][1]
+    if os.path.exists(out):
+        raise FsError(f"{out} exists; not overwritten")
+    maps = []
+    for m in args["map"]:
+        prefix, sep, d = m.partition("=")
+        if not sep or not prefix.startswith("/") or not os.path.isdir(d):
+            raise FsError(f"--map {m}: want /PREFIX=HOSTDIR")
+        maps.append((prefix, d))
+    now = int(args["time"]) if args["time"] else int(time.time())
+    img, warnings, zones, nodes = build_minix(proto, maps, now)
+    for w in warnings:
+        print(f"disklib: warning: {w}", file=sys.stderr)
+    MinixDisk(bytes(img), out)  # reads back
+    with open(out, "wb") as f:
+        f.write(img)
+    print(f"{out}: {len(img) // BLK} blocks, {zones} data zones and {nodes} inodes used")
+    return 0
+
 
 COMMANDS = {"import": (cmd_import, 1), "list": (cmd_list, 0), "path": (cmd_path, 1), "work": (cmd_work, 1),
             "ls": (cmd_ls, 1), "find": (cmd_find, 1), "get": (cmd_get, 2), "check": (cmd_check, 1),
-            "parts": (cmd_parts, 1), "mkscsi": (cmd_mkscsi, 2), "mkfs": (cmd_mkfs, 2)}
+            "parts": (cmd_parts, 1), "mkscsi": (cmd_mkscsi, 2), "mkfs": (cmd_mkfs, 2), "mkminix": (cmd_mkminix, 2)}
 
 
 def main(argv):
@@ -635,14 +974,16 @@ def main(argv):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     fn, need = COMMANDS[argv[1]]
-    args = {"pos": [], "lib": None, "prefix": [], "R": False, "blocks": None, "name": None}
+    args = {"pos": [], "lib": None, "prefix": [], "R": False, "blocks": None, "name": None, "map": [], "time": None}
     it = iter(argv[2:])
     for a in it:
         if a == "--lib":
             args["lib"] = next(it, None)
         elif a == "--prefix":
             args["prefix"].append(next(it, ""))
-        elif a in ("--blocks", "--name"):
+        elif a == "--map":
+            args["map"].append(next(it, ""))
+        elif a in ("--blocks", "--name", "--time"):
             args[a[2:]] = next(it, None)
         elif a == "-R":
             args["R"] = True
