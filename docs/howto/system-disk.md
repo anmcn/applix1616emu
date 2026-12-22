@@ -62,13 +62,16 @@ python3 tools/disklib.py ls /tmp/sys/drive.img@0 /sys
 
 ```
 xpath /h0/bin
-assign /h0 /s0
+if test +isdir /s0/bin then assign /h0 /s0
 echo "Utilities in /h0/bin, documents in /h0/doc, drivers in /h0/sys"
 ```
 
    `assign /h0 /s0` sends everything through the memory board's driver, so
    the partition is not written through both `/h0` and `/s0`, which
-   `scsi.doc` says corrupts it.
+   `scsi.doc` says corrupts it. The `if` makes it conditional (see
+   "Scripts"): on a machine without the memory board (`--ram-exp 0
+   --no-memory-board`) the driver loads but finds no board, `/s0` is "Bad
+   block device", and the assign would take `/h0` down with it.
 5. `disklib.py mkscsi` puts the system and work partitions on one drive.
 
 ## What is on it
@@ -86,11 +89,13 @@ echo "Utilities in /h0/bin, documents in /h0/doc, drivers in /h0/sys"
 | sw24 (Andrew Morton's tools) | `du`, `diskstat`, `install`, `mkcd`, `rvuc`, `xreltoexec`, `ledit` (a line editor for terminals) |
 | a095 | `zoo`, `rz` and `sz` (zmodem), `xmodem` |
 | sw23, sw20 | `lhx` (LHarc extract), `unzip` |
+| a094 | `cs`, Cscript (the library calls it Super Script), Andrew Morton's C-like script interpreter |
 
 Where a program is on more than one disk, the newest build is kept:
 `blockdev`, `hdbackup`, `hdrestore`, `rawread`, `rawwrite` and `undelete`
 from a077, `fscopy` and `mrdstat` from a001, `find` from a083, and `zoo` from
-a095.
+a095, and `cs` from a094 (March 1991; a074 has an April 1990 build, b076
+and b186 February 1990).
 
 Left out on purpose:
 - a083's `sort.exec` fails on V4.7x and V4.5a with "getfmem: address 0x75EE
@@ -130,11 +135,32 @@ with this `mrdrivers`, so `autoexec` never ran.
 ### /doc
 
 `utilities.doc` (a083's guide to its tools), `grep.doc`, `sstools.doc`,
-`diskstat.doc`, `tools.doc` (sw24), `ledit.doc`, `gnudiff.doc`, and
+`diskstat.doc`, `tools.doc` (sw24), `ledit.doc`, `gnudiff.doc`, `cs.doc`
+(the Cscript V1.1 manual, from a074), and
 directories `vi` (`stevie.doc`, `ctags.doc`), `dde` (`drdoc.doc`,
 `overview.doc`, `wprint.doc` and the printer code files in `codes`), `hd`
 (the hard disk release notes and `scsi.doc`), `comms` (`zmodem.doc`,
 `xmodem.doc`) and `archive` (zoo, lhx and unzip).
+
+## Scripts
+
+The 1616/OS shell runs `.shell` files line by line, with no tests or loops.
+Andrew Morton wrote two answers, both in `/h0/bin`:
+
+- `if` and `test` (a001; the sources are in the V4.7 tree,
+  `ssrom/tools/if.c` and `test.c`). `if COMMAND then COMMAND [else
+  COMMAND]` runs the `then` command when the first exits non-zero, and `if`
+  can be nested. `test +MODE ARGS` exits 1 when the condition holds and
+  `-MODE` the opposite; the modes are `isthere FILE`, `isdir FILE`, `isolder
+  F1 F2`, `islarger F1 F2`, `hasextent FILE EXT` and `error COMMAND`. For
+  example `if test -isthere /h1/work then mkdir /h1/work`.
+- `cs`, Cscript, "a simple stopgap substitute for the lack of looping,
+  tests, etc in 1616/OS .SHELL files" that, in its manual's words, "went
+  quite beserk". It interprets a language close to C: `cs FILE [ARGS]` runs
+  a script (the manual suggests `.x` files), `cs` alone reads one from the
+  keyboard until Ctrl+D, and `cs -i` lists the built-in functions.
+  `/h0/doc/cs.doc` is the manual, for V1.1; the a094 build reports version
+  1.3, and what changed since V1.1 is not documented in the library.
 
 ## Checked
 
@@ -147,6 +173,11 @@ On V4.7x, booted from `drive.img` as above:
 - `dde` on a file, and `hdconfig` to its menu.
 
 On V4.5a: the same boot, and `diskstat /s1`.
+
+On both: `cs -i` prints its banner and function list, and `dir /h0` shows
+the system partition through `/s0` with the memory board and through the
+SSDCC with `--ram-exp 0 --no-memory-board`. A Cscript program has not been
+run from a file yet.
 
 ## Changing it
 

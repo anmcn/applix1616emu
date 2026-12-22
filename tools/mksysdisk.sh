@@ -24,7 +24,7 @@ WORK_BLOCKS=20480
 src=$out/src t=$out/tree
 mkdir -p "$src" "$t"/bin "$t"/sys/scsi "$t"/doc/{vi,dde/codes,hd,comms,archive}
 
-for d in a001 a077 a083 b006 b057 b077 sw09 sw20 sw23 sw24 sw31 a095; do
+for d in a001 a074 a077 a083 a094 b006 b057 b077 sw09 sw20 sw23 sw24 sw31 a095; do
     $disklib get $d / "$src/$d" > /dev/null
 done
 
@@ -51,6 +51,7 @@ put "$t/bin" "$src"/sw31/gnudiff/diff.xrel               # GNU diff, for a083's 
 put "$t/bin" "$src"/a095/zoo/zoo.xrel "$src"/a095/zmodem/rz.xrel \
     "$src"/a095/zmodem/sz.xrel "$src"/a095/xmodem/xmodem.xrel
 put "$t/bin" "$src"/sw23/lharc/lhx.xrel "$src"/sw20/fitz/unzip/unzip.xrel
+put "$t/bin" "$src"/a094/cs.xrel                         # Cscript, March 1991; a074's is April 1990
 
 # /sys: the user disk's drivers and sources, the memory board SCSI driver,
 # SSEG, the boot program, a build script for mrdrivers and a readme.
@@ -87,7 +88,8 @@ sseg.mrd        SSEG 2.7 graphics driver (needs -v64).
 
 The same partition is /h0 through the disk controller card and /s0 through
 the memory board. Use only one of them for writing: autoexec does
-"assign /h0 /s0" once the SCSI driver is loaded, as scsi.doc advises.
+"assign /h0 /s0" when the SCSI driver has found the drive, as scsi.doc
+advises, and leaves /h0 alone on a machine without the memory board.
 EOF
 
 # /doc
@@ -103,6 +105,7 @@ put "$t/doc/archive" "$src"/a095/zoo/zoooo.doc "$src"/sw23/lharc/lhx.man \
     "$src"/sw20/fitz/unzip/unzip.doc
 cp "$src"/sw24/ledit/readme "$t/doc/ledit.doc"
 cp "$src"/sw31/gnudiff/README "$t/doc/gnudiff.doc"
+cp "$src"/a074/cs/cs.doc "$t/doc/cs.doc"                  # Cscript V1.1 manual
 boot=$src/a001/SYS/BOOTV3
 
 # .exec files load at the address in their directory entry, which get does
@@ -125,7 +128,7 @@ rm "$out/first.img"
 
 printf '%s\r\n' \
     'xpath /h0/bin' \
-    'assign /h0 /s0' \
+    'if test +isdir /s0/bin then assign /h0 /s0' \
     'echo "Utilities in /h0/bin, documents in /h0/doc, drivers in /h0/sys"' \
     > "$t/autoexec.shell"
 $disklib mkfs "$out/h0.img" "$t" --blocks $SYS_BLOCKS --name system --boot "$boot" "${loads[@]}"
@@ -133,6 +136,5 @@ mkdir -p "$out/empty"
 $disklib mkfs "$out/h1.img" "$out/empty" --blocks $WORK_BLOCKS --name work
 rmdir "$out/empty"
 $disklib mkscsi "$out/drive.img" "$out/h0.img" "$out/h1.img"
-# The partitions are drive.img@0 and drive.img@1 from here on; h0.img alone
-# would not boot cleanly, as its autoexec expects the memory board driver.
+# The partitions are drive.img@0 and drive.img@1 from here on.
 rm "$out/h0.img" "$out/h1.img"
