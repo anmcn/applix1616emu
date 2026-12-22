@@ -4,7 +4,8 @@
  * level": the Z80 at 8 MHz, the EPROM, RAM0, the drive select latch, the
  * input port and the two one-byte handshake latches; the WD1772 and its two
  * drives (wd1772.c, phase 2) serve the fd0 and fd1 images. The card's NCR5380
- * is a stub that finds no SCSI target, and the Z8530 is not fitted.
+ * (ncr5380.c, phase 3) is on the SCSI bus it shares with the memory board,
+ * with the --scsi drives. The Z8530 is not fitted.
  *
  * Z80 memory (card manual, section 2): EPROM at 0000-5FFF, RAM0 (8 KB) at 6000-7FFF and again at 8000-FFFF while the latch's
  * BANK bit is low; with BANK high 8000-FFFF is RAM1, which a standard card
@@ -79,7 +80,7 @@ static uint8_t port_in(z80 *z, uint8_t p)
     if (p >= 0x80) v = 0xFF;
     else if (p >= 0x60) v = 0xFF;          /* Z8530: not fitted */
     else if (p >= 0x40) v = wd_read(p & 3, zclock());
-    else if (p >= 0x20) v = 0x00;          /* NCR5380: nothing on the bus, no BSY */
+    else if (p >= 0x20) v = ncr_card_read(p & 7); /* NCR5380 (ncr5380.c), on the shared bus */
     else switch (p >> 3) {
         /* Bit 3 high: diagnostic switch off (V2.2 at 05FF runs its chip and RAM test loop while it is low). */
         case 0: v = (cmdflag ? 1 : 0) | (to_z80_full ? 2 : 0) | (to_68k_full ? 0 : 4) | 0xF8; break;
@@ -102,7 +103,7 @@ static void port_out(z80 *z, uint8_t p, uint8_t v)
     if (g_log_io && (p < 0x20 || p >= 0x40)) emu_log("Z80 out %02x <- %02x (pc %04x)", p, v, z->pc);
     if (p >= 0x80 || p >= 0x60) return;
     if (p >= 0x40) { wd_write(p & 3, v, zclock()); return; }
-    if (p >= 0x20) return;
+    if (p >= 0x20) { ncr_card_write(p & 7, v); return; }
     switch (p >> 3) {
     case 0: break;
     case 1: latch = v; wd_latch(v, zclock()); break;
@@ -167,6 +168,7 @@ static void z80_reset(void)
     latch = 0;
     to_z80_full = to_68k_full = cmdflag = eirq = false;
     wd_reset();
+    ncr_card_reset();
 }
 
 bool ssdcc_z80_fit(const char *rom_path)

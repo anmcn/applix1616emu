@@ -292,9 +292,13 @@ CPU slice, so the handshake needs no other timing. RAM0 is 8 KB, at
 `6000`–`7FFF` and repeated over `8000`–`FFFF` while BANK is low; there is no
 RAM1. The 68000's SINTZ sends the Z80 an interrupt (an edge here), and the Z80's
 `OUT (10h)` raises or drops EIRQ1, which `--ssdcc-irq` links as at the command
-level. The card's NCR5380 is a stub that reads 0 (no BSY on the bus), and there
-is no Z8530, so SCSI drives are not served at this level yet; the emulator warns
-if one is given on ID 0.
+level. The card's NCR5380 is the memory board's chip model (`src/ncr5380.c`) as
+a second chip on the same SCSI bus, so the `--scsi` drives answer it, and the
+firmware reads the partition table and maps `/h0` and `/h1` itself; the command
+level's mapping is not used. Each chip has its own registers; the selected
+target, phase and command are the bus's. Neither initiator arbitrates against
+the other, which 1616/OS never needs. The card's chip is at ports `20`–`27` only
+(open item 1), without DMA. There is no Z8530.
 
 The WD1772 and two drives (`src/wd1772.c`) serve the `--fd0` and `--fd1`
 images, and live floppy changes through the control socket work as at the
@@ -335,8 +339,14 @@ Checked with `tests/run.sh` (test 10) on V4.7x and V4.5a:
   ROM's "Timed out reading" for `/f0` with no disk, and with floppies:
   booting A01 from `/f0`, copying a file on it, and formatting a blank
   `/f1` with `blockdev` (four tracks), with both disks checked on the host.
-  V4.7x prints "V2.2 disk controller" at boot; on V4.5a, `/h0` gives the
-  ROM's "SCSI bus is in a free state" from the stub 5380.
+  V4.7x prints "V2.2 disk controller" at boot. With SCSI: an SSDCC-only
+  machine (`--ram-exp 0 --no-memory-board`) with a two-partition drive made
+  by `mkscsi` boots and copies a file from `/h1` to `/h0`, checked on the
+  host. By hand: a `mksysdisk.sh` drive boots from `/h0` with and without
+  the memory board (with it, the disk's `assign /h0 /s0` takes over), and
+  `hdconfig` (a077, June 1990) gets the drive's capacity through the card
+  and reads the table: `/h0` and `/h1` with their sizes, from a `mkscsi`
+  drive and from a `parts:` drive.
 - Greyham's HD A.4e (b144): the version `$A4`, "Rotational Failure On Unit
   0" with no disk, and the same boot, copy and format. Its drive speed test
   passes ("Unit 0 Too Fast" until the wait states were changed, open item
@@ -371,7 +381,8 @@ Phases, each testable on its own:
    and timeouts see a 300 RPM drive. /READY, /DISK CHANGE and write protect come
    from the drive model and the control socket. Test: the V2.2 ROM and Greyham's
    DC boot A01 from `/f0`; `blockdev` formats a blank image.
-3. **NCR5380 on the card and SCSI disks.** The same chip model as the memory
+3. **NCR5380 on the card and SCSI disks (built; see "The emulator today").**
+   The same chip model as the memory
    board's (phase 3 of `docs/emulator-design.md`), with whole-drive images
    (`--scsi ID=FILE`, `docs/ssdcc-hard-disk.md`). Test: `hdconfig` reads
    capacity and writes the table; `/h0` boots with the V2.2 ROM.

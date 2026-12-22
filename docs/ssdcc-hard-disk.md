@@ -316,7 +316,8 @@ re-loaded table from partition 0's target rather than always ID 0, maps
 units 2 to 15 where the emulator has only `/h0` and `/h1`, and does not
 check a partition's size, where the emulator ends each unit at its
 partition. `disklib.py mkscsi` turns flat images into such a drive, one
-partition each; `parts:` does the same without copying the images.
+partition each, with `hdconfig`'s sizes, IDs and checksum, so `hdconfig`
+accepts the table; `parts:` does the same without copying the images.
 
 Unit 16, `DCC_SET_ID`, `DCC_SCSICMND`, `DCC_READMEM` and `DCC_SFMT` are still
 ignored, so `hdconfig` and `config` cannot run; `scsiutil` (memory board) can

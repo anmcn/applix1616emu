@@ -85,9 +85,9 @@ Peripheral details:
 | `crt.c` | Monitor look | `--crt-blur`: scan lines and beam blur, see "CRT look" |
 | `mouse.c` | Serial mouse | Mouse Systems or Microsoft packets on an SCC channel, see "Serial mouse" |
 | `kbd.c` | XT keyboard | SDL key to XT scan code; delivered through the VIA shift register |
-| `ssdcc_z80.c` | SSDCC at the Z80 level (`--ssdcc-rom`) | The vendored Z80 core (`vendor/z80`) with the card's EPROM, RAM, latch, input port and handshake; stub NCR5380. See `docs/ssdcc-emulation.md` |
+| `ssdcc_z80.c` | SSDCC at the Z80 level (`--ssdcc-rom`) | The vendored Z80 core (`vendor/z80`) with the card's EPROM, RAM, latch, input port and handshake; the card's 5380 is the second chip in `ncr5380.c`. See `docs/ssdcc-emulation.md` |
 | `wd1772.c` | The card's WD1772 and two floppy drives | Worked out lazily from the Z80's cycle count at each register access; rotation, index pulses, step rates, DRQ and lost data; serves the `fd0` and `fd1` images |
-| `ncr5380.c` | NCR5380 and SCSI disks | Registers at `FFDE00`, the wait state and EOP windows at `+$100` and `+$180`, initiator only; whole-drive images of 512-byte sectors. See "Memory board SCSI" |
+| `ncr5380.c` | NCR5380s and SCSI disks (the memory board's chip, and the SSDCC's at the Z80 level, on one bus) | Registers at `FFDE00`, the wait state and EOP windows at `+$100` and `+$180`, initiator only; whole-drive images of 512-byte sectors. See "Memory board SCSI" |
 | `audio.c` | DAC and mux | Four held levels; output 0 = right, 1 = left; 48 kHz stereo to an SDL queue and `--wav` file |
 | `debug.c` | Monitor | Breakpoints, memory and register dump, trace log, disassembly via Musashi |
 | `main.c` | Command line, scheduler | Settings from `config.c`, test and debug options, the main loop |
@@ -358,7 +358,8 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
   volume files instead, one file system image each (1 KB blocks), as
   partitions 0, 1 and so on: sectors 0 and 1 hold a table made at start-up
   in `mkscsi`'s form (each start, then one more entry at the end of the
-  drive), and each volume follows the one before it from sector 2. Writes
+  drive, and `hdconfig`'s sizes and checksum), and each volume follows the
+  one before it from sector 2. Writes
   to the table are kept in memory only, with a warning; writes to a volume
   go to its file. At most 14 volumes (the SSDCC's units 2 to 15) and 1 GB
   (21-bit starts); a warning past four, the number `scsidvr.mrd` reads. A
@@ -443,9 +444,9 @@ The SSDCC (the 1617 disk co-processor card) is emulated at its command level
 not modelled: the emulator answers the byte protocol that the OS driver
 (`ksrc/ssrom/ssdddvr.c`, `ssddfns.as`) speaks, from image files.
 `--ssdcc-rom FILE` runs the card's own Z80 firmware instead
-(`src/ssdcc_z80.c`, with the WD1772 and drives in `src/wd1772.c`); that
-level has floppies but no SCSI drives yet (`docs/ssdcc-emulation.md`, "The
-emulator today").
+(`src/ssdcc_z80.c`, with the WD1772 and drives in `src/wd1772.c` and the
+card's 5380 in `src/ncr5380.c`), with floppies and the `--scsi` drives
+(`docs/ssdcc-emulation.md`, "The emulator today").
 
 - Options `--fd0`, `--fd1` (units 0 and 1, `/f0` and `/f1`). An image is a
   flat file of 1 KB logical blocks; the floppy collection's `.raw` files

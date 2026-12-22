@@ -83,9 +83,26 @@ static bool present;
 static struct target tg[NIDS];
 
 /* 5380 registers */
-static u8 odr, icr, mr, tcr, ipdata;
-static enum { DMA_NONE, DMA_SEND, DMA_RECV } dma;
-static bool end_dma;
+/* Two 5380s share the SCSI bus: the memory board's (at $FFDE00) and the
+ * SSDCC's (Z80 ports 20-27, when the card runs at the Z80 level). Each has
+ * its own registers; the bus state below (the selected target, the phase,
+ * REQ and ACK, the command) is shared. The code works on the chip C points
+ * to, which each entry point sets. Neither initiator arbitrates against the
+ * other: they are never active at once in 1616/OS. */
+enum { DMA_NONE, DMA_SEND, DMA_RECV };
+struct chip {
+    u8 odr, icr, mr, tcr, ipdata;
+    int dma;
+    bool end_dma;
+};
+static struct chip board, card, *C = &board;
+#define odr (C->odr)
+#define icr (C->icr)
+#define mr (C->mr)
+#define tcr (C->tcr)
+#define ipdata (C->ipdata)
+#define dma (C->dma)
+#define end_dma (C->end_dma)
 
 /* SCSI bus, as driven by the selected target */
 static int cur = -1;      /* target holding BSY, or -1: bus free */
@@ -116,6 +133,7 @@ static void bus_free(void)
 
 void ncr_reset(void)
 {
+    C = &board;
     odr = icr = mr = tcr = ipdata = 0;
     dma = DMA_NONE;
     end_dma = false;
@@ -462,6 +480,7 @@ static void write_reg(int r, u8 v)
 
 bool ncr_read(u32 a, u8 *v)
 {
+    C = &board;
     u32 off = (a & 0xFFFFFF) - BASE;
     if (a & 1) { *v = 0xFF; return true; } /* the 5380 is on the upper data lane */
     if (!(off & 0x100)) {
@@ -481,6 +500,7 @@ bool ncr_read(u32 a, u8 *v)
 
 bool ncr_write(u32 a, u8 v)
 {
+    C = &board;
     u32 off = (a & 0xFFFFFF) - BASE;
     if (a & 1) return true;
     if (!(off & 0x100)) {
@@ -496,6 +516,28 @@ bool ncr_write(u32 a, u8 v)
     if (off & 0x80) end_dma = true;
     step(v);
     return true;
+}
+
+/* The SSDCC's 5380, from the Z80: registers 0-7 at ports 20-27 (the V2.2
+ * ROM uses no others; open item 1 of docs/ssdcc-emulation.md). */
+u8 ncr_card_read(int r)
+{
+    C = &card;
+    return read_reg(r & 7);
+}
+
+void ncr_card_write(int r, u8 v)
+{
+    C = &card;
+    write_reg(r & 7, v);
+}
+
+void ncr_card_reset(void)
+{
+    C = &card;
+    bool owner = icr & (ICR_SEL | ICR_BSY);
+    memset(&card, 0, sizeof card);
+    if (owner) bus_free();
 }
 
 /* ---- images ---- */
@@ -573,6 +615,18 @@ bool ncr_attach(int id, const char *spec)
         u8 *e = t.hdr + 4 * t.nvol;
         e[0] = (u8)first, e[1] = (u8)(first >> 8), e[2] = (u8)(first >> 16), e[3] = 1;
         t.nsect = first;
+        /* hdconfig's fields (docs/ssdcc-hard-disk.md): each partition's size in
+         * sectors, SCSI ID and LUN, big-endian from byte 256, and a checksum of
+         * bytes 0-1022 in byte 1023, as disklib.py mkscsi writes them. */
+        for (int i = 0; i < t.nvol; i++) {
+            u8 *h = t.hdr + 256 + 12 * i;
+            u32 n = t.v[i].nsect;
+            h[0] = (u8)(n >> 24), h[1] = (u8)(n >> 16), h[2] = (u8)(n >> 8), h[3] = (u8)n;
+            h[7] = (u8)id;
+        }
+        u8 sum = 0;
+        for (int i = 0; i < 1023; i++) sum += t.hdr[i];
+        t.hdr[1023] = sum;
         if (t.nvol > 4)
             fprintf(stderr, "warning: SCSI %d: scsidvr.mrd sees only the first 4 partitions "
                             "(scsidvr6.mrd 6, the SSDCC 2)\n", id);

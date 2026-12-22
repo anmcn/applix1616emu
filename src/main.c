@@ -352,8 +352,6 @@ int main(int argc, char **argv)
     if (cfg->ssdcc_irq) ssdcc_set_irq_level(cfg->ssdcc_irq);
     if (cfg->ssdcc_rom) {
         if (!ssdcc_z80_fit(cfg->ssdcc_rom)) return 1;
-        if (cfg->scsi[0])
-            fprintf(stderr, "warning: the Z80-level SSDCC has no SCSI port yet; /h0 and /h1 stay empty\n");
     }
     if (cfg->smartwatch_time) smartwatch_fit(cfg->smartwatch_time);
     else if (cfg->smartwatch) smartwatch_fit(NULL);
@@ -400,7 +398,7 @@ int main(int argc, char **argv)
     /* The SSDCC's SCSI port shares the cable: /h0 and /h1 are partitions 0 and 1
      * of the drive on ID 0, and the card is fitted. It is also fitted when the
      * drives have no other host. */
-    if (cfg->scsi[0] || (any_scsi && !ncr_present())) ssdcc_use_drive(cfg->scsi[0] != NULL);
+    if (!cfg->ssdcc_rom && (cfg->scsi[0] || (any_scsi && !ncr_present()))) ssdcc_use_drive(cfg->scsi[0] != NULL);
     if (cfg->control && !control_open(cfg->control)) return 1;
     serial_backend *ba = serial_open(cfg->serial[0]), *bb = serial_open(cfg->serial[1]);
     if (!ba || !bb) return 1;

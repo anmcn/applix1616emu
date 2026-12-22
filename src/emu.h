@@ -164,6 +164,9 @@ bool ncr_attach(int id, const char *spec); /* whole-drive image, or "parts:A,B,.
 bool ncr_drive(int id, u32 *nsect, const char **spec); /* false: no drive at id */
 int ncr_drive_io(int id, u32 sector, u8 *buf, bool write); /* 0 ok, 1 write protected, 2 error */
 bool ncr_drive_ro(int id, u32 sector);
+u8 ncr_card_read(int reg);           /* the SSDCC's 5380 (Z80 ports 20-27) */
+void ncr_card_write(int reg, u8 v);
+void ncr_card_reset(void);
 bool ncr_read(u32 addr, u8 *v);    /* false: bus error (wait window with no DRQ) */
 bool ncr_write(u32 addr, u8 v);
 void ncr_reset(void);

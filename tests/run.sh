@@ -328,6 +328,9 @@ if [ -f "$A86" ] && [ -f "$A26" ] && [ -f "$B176" ] && command -v unzip >/dev/nu
     BOOT="$T/applix_a0086/applix_a0086.raw"
     chmod 644 "$BOOT"
     $DL mkscsi "$T/sd.img" "$A26" "$B176" >/dev/null || { echo "FAIL scsi: mkscsi"; exit 1; }
+    python3 -c 'import struct,sys; d=open(sys.argv[1],"rb").read(1024)
+sys.exit(not ([struct.unpack_from(">I",d,256+12*n)[0] for n in range(3)] == [1600,1600,0] and sum(d[:1023])&255 == d[1023]))' \
+        "$T/sd.img" || { echo "FAIL scsi: mkscsi table without hdconfig sizes and checksum"; exit 1; }
     timeout 200 $EMU --headless --fd0 "$BOOT" --seconds 40 --keys-at 30 \
         --keys 'copy /f0/scsi_mrdrivers /f0/mrdrivers\n' >/dev/null 2>&1
     $DL ls "$BOOT" /mrdrivers | grep -q " 7311 " || { echo "FAIL scsi: mrdrivers not replaced"; exit 1; }
@@ -467,3 +470,22 @@ for fw in "rom/ssdcromv.22:22 DE BE 12 56 :Timed out reading" "$T/hda4e.hex:A4 :
     fi
     echo "ok   Z80-level SSDCC ($n): $what"
 done
+# c) SCSI through the card's own 5380 (V2.2 ROM): an SSDCC-only machine boots
+#    from a two-partition drive and copies a file from /h1 to /h0. Greyham's
+#    HD build reaches partitions with its own commands and driver (dc.doc), so
+#    it is not tried here.
+if [ -f rom/ssdcromv.22 ] && [ -f "$A26" ] && [ -f "$B176" ]; then
+    python3 tools/disklib.py mkscsi "$T/zs.img" "$A26" "$B176" >/dev/null
+    : > "$T/zs.txt"
+    timeout 200 $EMU --headless --ssdcc-rom rom/ssdcromv.22 --scsi 0="$T/zs.img" --ram-exp 0 --no-memory-board \
+        --seconds 50 --keys-at 30 --keys 'copy /h1/grep.xrel /h0/g.xrel\ndir /h0 >sa: }sa:\n' \
+        --serial-a "file:$T/zs.txt" >/dev/null 2>"$T/zs.log"
+    rm -f "$T/zs.want" "$T/zs.got"
+    python3 tools/disklib.py get "$B176" /grep.xrel "$T/zs.want" >/dev/null
+    grep -q "g.xrel" "$T/zs.txt" && python3 tools/disklib.py get "$T/zs.img@0" /g.xrel "$T/zs.got" >/dev/null &&
+        cmp -s "$T/zs.want" "$T/zs.got" ||
+        { echo "FAIL Z80-level SSDCC SCSI: copy /h1 -> /h0 through the card's 5380"; exit 1; }
+    echo "ok   Z80-level SSDCC SCSI (ssdcromv.22): boot from /h0, copy /h1 -> /h0 ($(sed -n 's/^scsi: //p' "$T/zs.log"))"
+else
+    echo "skip Z80-level SSDCC SCSI (rom/ssdcromv.22, A26 or B176 not present)"
+fi

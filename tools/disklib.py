@@ -52,8 +52,10 @@ the first sector of partitions 0-15 in bits 0-20 (scsiutil puts LUN + 1 in
 bits 24-26; the driver ignores it). The first partition starts at sector 2.
 A partition runs to the next larger start; the driver stops at the first
 start that is smaller, and skips equal ones; mkscsi zeros the entries after
-the end marker so the driver stops there. Each partition holds a 1616/OS
-file system as above.
+the end marker so the driver stops there. mkscsi also writes hdconfig's
+fields (each partition's size, SCSI ID and LUN from byte 256, and a checksum
+in byte 1023), so hdconfig and the SSDCC accept the table. Each partition
+holds a 1616/OS file system as above.
 """
 import fnmatch
 import hashlib
@@ -520,6 +522,16 @@ def cmd_parts(args):
     return 0
 
 
+def hdconfig_fields(table, sizes, scsi_id=0):
+    """hdconfig's part of the 1 KB table (docs/ssdcc-hard-disk.md): for
+    partition n, its size in sectors, SCSI ID and LUN as big-endian longs at
+    256 + 12n, and the checksum in byte 1023, the low byte of the sum of
+    bytes 0-1022. Without them hdconfig reports "Partition info not valid"."""
+    for n, size in enumerate(sizes):
+        struct.pack_into(">III", table, 256 + 12 * n, size, scsi_id, 0)
+    table[1023] = sum(table[:1023]) & 0xFF
+
+
 def cmd_mkscsi(args):
     out, srcs = args["pos"][0], args["pos"][1:]
     if os.path.exists(out):
@@ -540,9 +552,11 @@ def cmd_mkscsi(args):
     # zeros after it make the driver stop there instead (smaller start, same LUN).
     starts.append(at)
     starts += [0] * (NPARTS - len(starts))
-    table = struct.pack("<16I", *[s | (1 << 24) if s else 0 for s in starts])  # LUN 0, as scsiutil writes it
+    table = bytearray(struct.pack("<16I", *[s | (1 << 24) if s else 0 for s in starts]))  # LUN 0, as scsiutil writes it
+    table = table.ljust(2 * SECT, b"\0")
+    hdconfig_fields(table, [len(data) // SECT for data in images])
     with open(out, "wb") as f:
-        f.write(table.ljust(2 * SECT, b"\0"))
+        f.write(table)
         for data in images:
             f.write(data)
     print(out)
