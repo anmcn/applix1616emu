@@ -425,8 +425,9 @@ fi
 #    back (DCC_WRITEMEM, DCC_READMEM), driven from the monitor, and the
 #    firmware's own error for /f0 with no index pulses. mdb reads its address
 #    twice per line (hex and text), so each line shows every other byte.
-#    Greyham's build does not answer the memory commands typed this slowly
-#    (open item 9), so only its version and error are checked.
+#    Greyham's build gives up between bytes typed this slowly (open item 9),
+#    so only its version and error are checked here; (d) writes and reads
+#    its memory with his own zmwb and zmdb.
 # b) Floppies: boot A01 from /f0, copy a file on it, and format a blank /f1
 #    (four tracks) with blockdev; both disks are then checked on the host.
 # Firmware: the Applix V2.2 ROM (rom/ssdcromv.22, not distributed) and
@@ -499,12 +500,16 @@ if [ -f "$T/hda4e.hex" ] && [ -f "$A26" ] && [ -f "$B176" ]; then
     rm -f "$T/zg.img" && python3 tools/disklib.py mkscsi "$T/zg.img" "$A26" "$B176" >/dev/null
     : > "$T/zg.txt"
     timeout 300 $EMU --headless --ssdcc-rom "$T/hda4e.hex" --fd0 "$T/zg.raw" --scsi 0="$T/zg.img" --ram-exp 0 \
-        --no-memory-board --seconds 60 --keys-at 40 --keys 'dir /h0 >sa: }sa:\n' --serial-a "file:$T/zg.txt" \
+        --no-memory-board --seconds 65 --keys-at 40 \
+        --keys 'dir /h0 >sa: }sa:\n/f0/bin/zmwb 7800 de ad be ef 12 34 56 78\n/f0/bin/zmdb 7800 7807 >sa: }sa:\n' \
+        --serial-a "file:$T/zg.txt" \
         >/dev/null 2>"$T/zg.log"
     want=$(python3 tools/disklib.py ls "$T/zg.img@0" / | awk 'NR==1{print $NF}' | sed 's|^/||; s|/$||')
     grep -q "Device: /H0" "$T/zg.txt" && grep -q -i -- "$want" "$T/zg.txt" ||
         { echo "FAIL Z80-level SSDCC (Greyham's hddvr): /h0 not listed (want $want)"; exit 1; }
-    echo "ok   Z80-level SSDCC (Greyham's HD A.4e and hddvr.mrd): /h0 through his SCSI interface ($(sed -n 's/^scsi: //p' "$T/zg.log"))"
+    grep -q "^7800-DE AD BE EF 12 34 56 78" "$T/zg.txt" ||
+        { echo "FAIL Z80-level SSDCC (Greyham's zmwb/zmdb): Z80 memory not written and read back"; exit 1; }
+    echo "ok   Z80-level SSDCC (Greyham's HD A.4e and hddvr.mrd): /h0 through his SCSI interface, zmwb/zmdb ($(sed -n 's/^scsi: //p' "$T/zg.log"))"
 else
     echo "skip Greyham's hard disk interface (b144, A26 or B176 not present)"
 fi

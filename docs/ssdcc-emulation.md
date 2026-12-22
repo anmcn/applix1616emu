@@ -230,6 +230,9 @@ Consequences for the 1616:
 - `hdconfig` must be the copy linked with Greyham's library: the January
   1989 `hdconfig` reads the partition table as `1B` unit 16, block 0.
 
+`docs/howto/greyham.md` shows how to run it in the emulator: the DC build
+from a floppy, its utilities and cache, and the HD build with his driver.
+
 ### Why a separate hard disk interface
 
 From his documents (`dc.doc`, `changes.doc`, `harddisk/harddisk.doc`,
@@ -266,8 +269,10 @@ at the Z80 level:
   `1A80` (which saves two values and calls the selection at `1E3F`), the
   error path at `1AF6` pops three and returns into empty EPROM, which ends
   in the crash handler at `00E0` with the LED flashing. The emulator hit it
-  twice while its 5380 model was wrong; a real card would hit it on a
-  failed selection or a bad status.
+  twice while its 5380 model was wrong. With the model right it still
+  happens with no SCSI drive at all: `hddvr`'s probe times out in the
+  selection and the card crashes at boot, so the HD build needs a drive on
+  the bus.
 
 Two emulator faults came out of this and are fixed: a selection started
 only on SEL rising with the data bus already asserted (a target answers the
@@ -394,16 +399,16 @@ Checked with `tests/run.sh` (test 10) on V4.7x and V4.5a:
   `hdconfig` (a077, June 1990) gets the drive's capacity through the card
   and reads the table: `/h0` and `/h1` with their sizes, from a `mkscsi`
   drive and from a `parts:` drive.
-- Greyham's HD A.4e (b144): the version `$A4`, "Rotational Failure On Unit
-  0" with no disk, and the same boot, copy and format. Its drive speed test
-  passes ("Unit 0 Too Fast" until the wait states were changed, open item
-  11). It does not answer `DCC_READMEM` or `DCC_WRITEMEM` sent from the
-  monitor (open item 9). The DC A.4e build (sw07) also boots A01 and
-  copies. At start-up it looks for drives on /INUSE and /EJECT (its units 2
-  and 3, used for `/h0` and `/h1`), finds none, and says "Seek Failure On
-  Unit 3" after the long pause `dc.doc` describes. With his `hddvr.mrd`
-  (b144's own `mrdrivers`) and a two-partition drive, it boots b144 from
-  `/f0` and lists `/H0` through his `1B` interface; `/h1`, a V4.5 file
+- Greyham's HD A.4e (b144): the version `$A4`, "Rotational Failure On Unit 0"
+  with no disk, and the same boot, copy and format. Its drive speed test passes
+  ("Unit 0 Too Fast" until the wait states were changed, open item 11). It does
+  not answer `DCC_READMEM` or `DCC_WRITEMEM` typed from the monitor, but does
+  when his `zmwb` and `zmdb` send them (open item 9). The DC A.4e build (sw07)
+  also boots A01 and copies. At start-up it looks for drives on /INUSE and
+  /EJECT (its units 2 and 3, used for `/h0` and `/h1`), finds none, and says
+  "Seek Failure On Unit 3" after the long pause `dc.doc` describes. With his
+  `hddvr.mrd` (b144's own `mrdrivers`) and a two-partition drive, it boots b144
+  from `/f0` and lists `/H0` through his `1B` interface; `/h1`, a V4.5 file
   system, is not installed, as his driver intends.
 
 The test drives the card from the 1616/OS monitor: `mwb ffffd1 NN` sends a
@@ -511,13 +516,13 @@ level comes next, build phase 1 and disassemble only where the ROM stalls.
    with Minix: whether the V2.0 ROM pulses port `10`, or the main board
    clears the request on acknowledge. The emulator clears it on acknowledge.
    Needs the V2.0 ROM or the card schematic.
-9. Greyham's HD A.4e answers the version command but not `DCC_READMEM` or
-   `DCC_WRITEMEM` when the bytes are typed from the monitor, about half a
-   second apart; the V2.2 ROM answers both. Either his firmware gives up
-   between argument bytes (it polls the drives and flushes its cache while
-   idle), or the model differs from the card in something only his code
-   uses. Sending the bytes at full speed, from a program on a disk, would
-   tell; that needs a working drive (phase 2).
+9. Resolved: Greyham's firmware gives up between argument bytes that come
+   too slowly. Typed from the monitor, about half a second apart,
+   `DCC_READMEM` and `DCC_WRITEMEM` get no answer; sent at full speed by his
+   own `zmwb` and `zmdb` (b144 `/BIN`), both his DC and HD builds write and
+   read Z80 memory, as the V2.2 ROM does with either. His `changes.doc`
+   (A.2d) describes the Z80's timeout on the 68000, first about 1 ms, then
+   "heaps longer".
 10. What reading the latch (`08`) gives in bits 7 to 2. The manual names only
    /DISK CHANGE and /READY; the V2.2 ROM's read-modify-write needs the latch
    bits back. Needs the schematic.
