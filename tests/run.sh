@@ -52,9 +52,16 @@ check_screen() {    # NAME FILE.ppm FROM_ROW LABEL
         want=$(cat "tests/$1.sha256")
         [ "$got" = "$want" ] || { echo "FAIL $4: screen hash $got, expected $want"; exit 1; }
     fi
-    want=$(cat "tests/$1.below.sha256")
+    want=$(cat "tests/$1.below.sha256") why="as V4.5a"
+    # V4.7x differs from V4.5a where the screen shows a warm reset: V4.5a prints
+    # an error for each empty floppy drive and V4.7x does not (../os47 README).
+    # tests/NAME.v47.sha256 is the V4.7x screen, checked by eye to be the
+    # reference's with those lines removed. It is used on any ROM but the reference.
+    if [ "$REFERENCE" = 0 ] && [ -f "tests/$1.v47.sha256" ]; then
+        want=$(cat "tests/$1.v47.sha256") why="as the V4.5a screen less the empty drives' errors"
+    fi
     [ "$below" = "$want" ] ||
-        { echo "FAIL $4: screen hash from row $3 down $below, expected $want (as V4.5a)"; exit 1; }
+        { echo "FAIL $4: screen hash from row $3 down $below, expected $want ($why)"; exit 1; }
 }
 # The disk collection (not in the repository): $APPLIX_SOFTWARE, else software/
 # here or beside the repository. Tests that need it are skipped without it.
@@ -571,4 +578,41 @@ if [ -n "$A01" ]; then
     echo "ok   LEDs: power on, LED1 follows the multiplexer latch, a block command lights the card and F0"
 else
     echo "skip LEDs (A01 not present)"
+fi
+
+# 12. V4.7x changes to the line editor and the reset (os47 README, "V4.7x"; not
+#     on the reference V4.5a, which prints the errors and completes exactly).
+#     a) A warm reset with empty floppy drives prints no error for each; the
+#        screen below the first three text rows (y 28 down) stays black.
+#     b) Tab completes a file name typed in the other case: "/f0/sys/boo" and
+#        Tab gives BOOTV3, so the copy to /rd/bt works.
+if [ "$REFERENCE" = 0 ]; then
+    timeout 60 $EMU --headless --fd0 empty --fd1 empty --seconds 20 --reset-at 10 --dump-fb-at 19:"$T/wr.ppm" >/dev/null 2>&1
+    lit=$(python3 - "$T/wr.ppm" <<'PY'
+import sys
+d = open(sys.argv[1], 'rb').read()
+tok, pos = [], 0
+while len(tok) < 4:
+    while d[pos:pos + 1].isspace(): pos += 1
+    s = pos
+    while not d[pos:pos + 1].isspace(): pos += 1
+    tok.append(d[s:pos])
+w, h = int(tok[1]), int(tok[2])
+px = d[pos + 1:]
+print(sum(1 for y in range(28, h) for x in range(w) if any(px[(y * w + x) * 3:(y * w + x) * 3 + 3])))
+PY
+)
+    [ "$lit" = 0 ] || { echo "FAIL warm reset with empty floppy drives printed messages ($lit lit pixels below row 28)"; exit 1; }
+    if [ -n "$A01" ]; then
+        cp "$A01" "$T/tab.raw" && chmod 644 "$T/tab.raw"
+        : > "$T/tab.txt"
+        K=$(printf 'copy /f0/sys/boo\t /rd/bt')'\ndir /rd >sa: }sa:\n'
+        timeout 100 $EMU --headless --fd0 "$T/tab.raw" --seconds 40 --keys-at 20 --keys "$K" \
+            --serial-a "file:$T/tab.txt" >/dev/null 2>&1
+        tr -d '\r' < "$T/tab.txt" | grep -q ' bt$' ||
+            { echo "FAIL Tab completion: /f0/sys/boo did not complete to BOOTV3 (no /rd/bt)"; exit 1; }
+        echo "ok   V4.7x: a warm reset with empty drives is quiet, and Tab completes a name typed in the other case"
+    else
+        echo "ok   V4.7x: a warm reset with empty drives is quiet (Tab completion skipped: A01 not present)"
+    fi
 fi
