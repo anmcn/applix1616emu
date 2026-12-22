@@ -100,4 +100,5 @@ Keys in the window:
 ## Licence
 
 MIT; see [LICENSE](LICENSE). The vendored Musashi and SoftFloat code keep their
-own licences, and Nuklear (`vendor/nuklear`) is MIT or public domain.
+own licences, Nuklear (`vendor/nuklear`) is MIT or public domain, and the
+Z80 core (`vendor/z80`, superzazu/z80) is MIT.

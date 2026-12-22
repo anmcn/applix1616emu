@@ -166,7 +166,7 @@ static void image_describe(const struct image *im, char *buf, size_t len)
     else snprintf(buf, len, "%s, %u blocks, %s", im->path, im->nblocks, im->ro ? "read only" : "read-write");
 }
 
-bool ssdcc_present(void) { return present; }
+bool ssdcc_present(void) { return present || ssdcc_z80_fitted(); }
 
 /* Start-up, floppy units: "empty" fits the card with nothing in that unit. */
 bool ssdcc_attach(int unit, const char *path)
@@ -311,11 +311,15 @@ static void raise_irq(void)
 
 void ssdcc_set_irq_level(int level) { irq_level = level; }
 
-int ssdcc_irq(void) { return irq_level && irq_pending && emu_now() >= irq_at ? irq_level : 0; }
+int ssdcc_irq(void)
+{
+    if (ssdcc_z80_fitted()) return irq_level && ssdcc_z80_eirq() ? irq_level : 0;
+    return irq_level && irq_pending && emu_now() >= irq_at ? irq_level : 0;
+}
 
 void ssdcc_int_ack(int level)
 {
-    if (level == irq_level && ssdcc_irq()) irq_pending = false;
+    if (level == irq_level && ssdcc_irq()) irq_pending = false, ssdcc_z80_clear_eirq();
 }
 
 static int check_unit(int n, u32 block)
@@ -431,6 +435,7 @@ static void data_in(u8 v)
 /* Offsets within the card's 32-byte window ($FFFFC0-$FFFFDF), odd lane only. */
 u8 ssdcc_read(u32 a)
 {
+    if (ssdcc_z80_fitted()) return ssdcc_z80_read(a);
     if (!(a & 1)) return 0xFF;
     switch (a & 0x1F) {
     case 0x01:
@@ -448,6 +453,7 @@ u8 ssdcc_read(u32 a)
 
 void ssdcc_write(u32 a, u8 v)
 {
+    if (ssdcc_z80_fitted()) { ssdcc_z80_write(a, v); return; }
     if (!(a & 1)) return;
     switch (a & 0x1F) {
     case 0x01: data_in(v); break;
@@ -458,6 +464,7 @@ void ssdcc_write(u32 a, u8 v)
 
 void ssdcc_reset(void)
 {
+    ssdcc_z80_reset();
     cmd = 0;
     intflags[0] = intflags[1] = 0;
     irq_pending = false;
@@ -466,6 +473,7 @@ void ssdcc_reset(void)
 
 void ssdcc_report(void)
 {
+    ssdcc_z80_report();
     if (!present) return;
     u32 r = 0, w = 0;
     for (int i = 0; i < NUNITS; i++) { r += units[i].reads; w += units[i].writes; }

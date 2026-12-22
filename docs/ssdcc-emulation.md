@@ -25,8 +25,9 @@ Sources read:
   reconstruction of the Z80 decode PAL marked "first draft guess ... Not
   tested yet"; it agrees with the manual's maps.
 
-Not read: the card schematic, the SPAL equations, and the Z80 code of any
-firmware (none has been disassembled).
+Not read: the card schematic, the SPAL equations, and the Z80 code of
+Greyham's firmware. The V2.2 ROM has had a targeted disassembly ("Disassembling
+the V2.2 ROM").
 
 ## Two levels of emulation
 
@@ -34,13 +35,13 @@ firmware (none has been disassembled).
    68000 sees: each command is decoded and carried out against flat 1 KB
    block images. No Z80 runs. This is enough for 1616/OS's own driver, the
    boot, `blockdev` and the disk utilities that use block read and write.
-2. **Z80 level (proposed).** Run a Z80 at 8 MHz with the card's EPROM, RAM,
-   latch, input port and handshake registers, and emulate the WD1772 and,
-   for hard disks, the card's NCR5380. Everything the firmware does then
-   works without the emulator knowing the protocol: Z80 memory access and
-   calls, the SCSI commands `hdconfig` sends, sector-level floppy access
-   (MS-DOS disks), formatting, the card's serial ports, and replacement
-   firmware such as Greyham's.
+2. **Z80 level (phase 1 built, `--ssdcc-rom FILE`).** Run a Z80 at 8 MHz with
+   the card's EPROM, RAM, latch, input port and handshake registers, and emulate
+   the WD1772 and, for hard disks, the card's NCR5380. Everything the firmware
+   does then works without the emulator knowing the protocol: Z80 memory access
+   and calls, the SCSI commands `hdconfig` sends, sector-level floppy access
+   (MS-DOS disks), formatting, the card's serial ports, and replacement firmware
+   such as Greyham's.
 
 The command level stays useful at the Z80 level as a fallback: it needs no
 firmware image and is much faster to start (no spin-up or retry delays).
@@ -80,14 +81,21 @@ blocks for the card's own registers:
 Input port (`00`): bit 0 SCOMMAND (the byte in the receive latch was written
 to the 68000's command address), bit 1 ZRXRDY (a byte from the 68000 is
 waiting), bit 2 ZTXRDY (the 68000 has read the last byte sent), bit 3
-diagnostic mode switch.
+diagnostic mode switch. Bit 3 is high with the switch off: the V2.2 ROM tests
+it at `05FF` and, while it is low, loops writing a counter to every chip and
+testing its RAM.
 
 Drive select latch (`08`, write): bit 7 MAP (unused by Applix firmware),
 bit 6 BANK, bit 5 side select, bit 4 motor on and the card's LED, bit 3
 drive select 1, bit 2 drive select 0, bit 1 /EJECT, bit 0 /INUSE. Reading
 `08` gives bit 1 /DISK CHANGE and bit 0 /READY of the selected drive.
 Greyham's firmware never reads the latch back; it keeps a copy, so /EJECT
-and /INUSE can be rewired as drive selects 2 and 3.
+and /INUSE can be rewired as drive selects 2 and 3. The V2.2 ROM does read
+it back: it changes one bit with `IN A,(08)`, `SET` or `RES`, `OUT (08),A`
+(at `0B3D`, `0C1C` and others), so bits 7 to 2 must read as written, or the
+first such change sets BANK and switches RAM0 out of `8000`–`FFFF`. The
+emulator returns the latch in bits 7 to 2 and the drive status in bits 1
+and 0 (open item 10).
 
 68000 side (`$FFFFC1` to `$FFFFD1`, odd addresses):
 
@@ -131,7 +139,7 @@ cycle-counted Z80 and an FDC paced in Z80 cycles give for free.
 | Applix V1.4 | `docs/programmables/SSDCC V1.4/SSDCC ROM V1.4.bin` (same as `rom/ssddromv.14a`) | 32 KB dump | floppy only |
 | Mark Harvey V2.2 | `docs/programmables/SSDCC V2.2/SSDCC ROM V2.2.bin`, `rom/ssdcromv.22`, `rom/1616ssdv.022` | 32 KB dumps | floppy and SCSI; all three say "Assembled 21-JUNE-1989" but differ (open item 3); the emulator reports `$22`, as V4.5a expects |
 | Greyham DC A.4e | sw07 `/hex/dca4e.hex` | 6,325 bytes at `0000`–`197D` | floppy only, with cache |
-| Greyham HD A.4e | sw07 `/hex/hda4e.hex` | 9,717 bytes at `0010`–`26D2` | floppy plus Mark Harvey's SCSI routines ("Assembled 29-OCT-1988") |
+| Greyham HD A.4e | b144 `/HEX/HDA4E.HEX` | from `0000` to `26D2` | floppy plus Mark Harvey's SCSI routines ("Assembled 29-OCT-1988"). sw07's copy has a damaged first line that loses the `0000` and `0008` records, so it cannot start |
 | Greyham CMD A.4e | sw07 `/cmd/dca4e.cmd` | | TRSDOS load module; loaded into Z80 RAM after each reset by `recvcmd` through the bootstrap `dclim.cmd`; has no fastcopy or read ID |
 
 The Intel hex files decode without checksum errors. Greyham's versions
@@ -264,24 +272,56 @@ flag (`$0D` set, `$0E` read). With `--ssdcc-irq LEVEL` (the INT LEVEL
 strap), EIRQ1 rises about 4,000 CPU cycles after a block read or write
 while the flag is set. It drops when the 68000 reads SCLRINT or when the
 CPU acknowledges that level, so it behaves as a pulse. Without the option
-the line is not linked, as on a standard machine. Format, Z80
+the line is not linked, as on a standard machine. At this level, format, Z80
 memory access and call, sector access, the SCSI commands and the Z80 serial
 port are ignored (logged with `--log-io`). Error codes are the emulator's
 own; the texts are the V2.2 ROM's, with the drive number filled in. Disk
 changes come through the control socket (`docs/emulator-design.md`,
 "SSDCC disk controller").
 
+`--ssdcc-rom FILE` runs the card at the Z80 level instead (`src/ssdcc_z80.c`,
+phase 1 below). FILE is a ROM dump (the first 24 KB are used) or an Intel
+hex file (a `.hex` name or a first byte `:`; lines that are not records are
+skipped with a warning). The Z80 is superzazu/z80 (`vendor/z80`, MIT),
+counted per instruction; ROM and I/O accesses add one wait state each. It
+is run up to the 68000's time at every access to the card's registers and
+once per CPU slice, so the handshake needs no other timing. RAM0 is 8 KB,
+at `6000`–`7FFF` and repeated over `8000`–`FFFF` while BANK is low; there
+is no RAM1. The 68000's SINTZ sends the Z80 an interrupt (an edge here), and
+the Z80's `OUT (10h)` raises or drops EIRQ1, which `--ssdcc-irq` links as at
+the command level. The WD1772 and the card's NCR5380 are stubs: every FDC
+command ends with bit 4 set (seek error or record not found), and the 5380
+reads 0 (no BSY on the bus). There is no Z8530. The floppy and SCSI drive
+options are not served at this level yet; the emulator warns if they are
+given.
+
+Checked with `tests/run.sh` (test 10) on V4.7x and V4.5a:
+- the V2.2 ROM (`rom/ssdcromv.22`): the version `$22`, eight bytes written
+  to Z80 RAM with `DCC_WRITEMEM` and read back with `DCC_READMEM`, and the
+  ROM's own "Record not found" for `/f0`. V4.7x prints "V2.2 disk
+  controller" at boot; on V4.5a, `/h0` gives the ROM's "SCSI bus is in a
+  free state" from the stub 5380.
+- Greyham's HD A.4e (b144): the version `$A4` and "Seek Failure On Unit 0
+  Track 0 Side 0". It does not answer `DCC_READMEM` or `DCC_WRITEMEM` sent
+  from the monitor (open item 9). The DC A.4e build (sw07) gives the same
+  version and message.
+
+The test drives the card from the 1616/OS monitor: `mwb ffffd1 NN` sends a
+command byte, `mwb ffffc1 NN` an argument, and `mdb ffffc1 ffffc1` reads a
+reply byte. `mdb` reads its address twice per line (hex and text), so each
+line shows every other byte. `mrdb` reads in a loop until a key is pressed.
+
 ## Proposed: Z80 level
 
 Phases, each testable on its own:
 
-1. **Z80 and card glue.** A vendored Z80 core (permissive licence, cycle
-   counted), EPROM, RAM0 and RAM1 with BANK, the latch, input port and the
-   two handshake latches with the command flag, run in step with the 68000
-   (8 MHz Z80 against the 68000's 7.5 or 15 MHz). Test: Greyham's DC
-   firmware or the V2.2 ROM answers `0A` with its version and `07`/`08`
-   round-trip Z80 memory. A `--ssdcc-rom FILE` option selects the firmware;
-   without it the command level stays.
+1. **Z80 and card glue (built; see "The emulator today").** A vendored Z80 core
+   (permissive licence, cycle counted), EPROM, RAM0 and RAM1 with BANK, the
+   latch, input port and the two handshake latches with the command flag, run in
+   step with the 68000 (8 MHz Z80 against the 68000's 7.5 or 15 MHz). Test:
+   Greyham's DC firmware or the V2.2 ROM answers `0A` with its version and
+   `07`/`08` round-trip Z80 memory. A `--ssdcc-rom FILE` option selects the
+   firmware; without it the command level stays.
 2. **WD1772 at sector level.** Type I (restore, seek, step), type II (read
    and write sector, with DRQ polling, lost data and record not found),
    type III read address; write track for formatting, parsing the track
@@ -370,3 +410,13 @@ level comes next, build phase 1 and disassemble only where the ROM stalls.
    with Minix: whether the V2.0 ROM pulses port `10`, or the main board
    clears the request on acknowledge. The emulator clears it on acknowledge.
    Needs the V2.0 ROM or the card schematic.
+9. Greyham's HD A.4e answers the version command but not `DCC_READMEM` or
+   `DCC_WRITEMEM` when the bytes are typed from the monitor, about half a
+   second apart; the V2.2 ROM answers both. Either his firmware gives up
+   between argument bytes (it polls the drives and flushes its cache while
+   idle), or the model differs from the card in something only his code
+   uses. Sending the bytes at full speed, from a program on a disk, would
+   tell; that needs a working drive (phase 2).
+10. What reading the latch (`08`) gives in bits 7 to 2. The manual names only
+   /DISK CHANGE and /READY; the V2.2 ROM's read-modify-write needs the latch
+   bits back. Needs the schematic.

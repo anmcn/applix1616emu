@@ -415,3 +415,34 @@ if [ -f "$B067" ] && [ -f "$B069" ]; then
 else
     echo "skip Minix test (b067 or b069 not present)"
 fi
+
+# 10. SSDCC at the Z80 level (docs/ssdcc-emulation.md, "Proposed: Z80 level",
+# phase 1): the card's own firmware answers the version command, writes eight
+# bytes into Z80 RAM and reads them back (DCC_WRITEMEM, DCC_READMEM), driven
+# from the monitor. mdb reads its address twice per line (hex and text), so
+# each line shows every other byte. /f0 gets the firmware's own error text from
+# the stub WD1772. Firmware: the Applix V2.2 ROM (rom/ssdcromv.22, not
+# distributed) and Greyham's HD A.4e (b144 /HEX/HDA4E.HEX). Greyham's build
+# does not answer the memory commands typed this slowly (docs/ssdcc-emulation.md,
+# open item 9), so only its version and error text are checked.
+K='mwb ffffd1 0a\nmdb ffffc1 ffffc1 >sa:\nmwb ffffd1 08\n'
+for b in 78 00 00 08 de ad be ef 12 34 56 78; do K="${K}mwb ffffc1 $b\n"; done
+K="${K}mwb ffffd1 07\n"
+for b in 78 00 00 08; do K="${K}mwb ffffc1 $b\n"; done
+for i in 1 2 3 4; do K="${K}mdb ffffc1 ffffc1 >sa:\n"; done
+K="${K}dir /f0 >sa: }sa:\n"
+B144=$(ls "$SW"/disks/b144-*.raw 2>/dev/null | head -1)
+[ -z "$B144" ] || python3 tools/disklib.py get "$B144" /HEX/HDA4E.HEX "$T/hda4e.hex" >/dev/null
+for fw in "rom/ssdcromv.22:22 DE BE 12 56 :Record not found" "$T/hda4e.hex:A4 :Seek Failure On Unit 0 Track 0 Side 0"; do
+    f=${fw%%:*} rest=${fw#*:} want=${rest%%:*} err=${rest#*:} ver=${rest%% *}
+    if [ ! -f "$f" ]; then echo "skip Z80-level SSDCC with $(basename "$f") (not present)"; continue; fi
+    : > "$T/z80.txt"
+    timeout 200 $EMU --headless --ssdcc-rom "$f" --seconds 60 --keys-at 20 --keys "$K" \
+        --serial-a "file:$T/z80.txt" >/dev/null 2>"$T/z80.log"
+    got=$(tr -d '\r' < "$T/z80.txt" | sed -n 's/^FFFFC1-\([0-9A-F][0-9A-F]\).*/\1/p' | tr '\n' ' ')
+    [ "${got#"$want"}" != "$got" ] ||
+        { echo "FAIL Z80-level SSDCC ($(basename "$f")): version and memory read back \"$got\""; exit 1; }
+    grep -q "$err" "$T/z80.txt" ||
+        { echo "FAIL Z80-level SSDCC ($(basename "$f")): no \"$err\" for /f0"; exit 1; }
+    echo "ok   Z80-level SSDCC ($(basename "$f")): version \$$ver$([ "$want" != "$ver " ] && echo ", Z80 memory write and read"), firmware error text"
+done

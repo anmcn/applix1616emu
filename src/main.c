@@ -350,6 +350,12 @@ int main(int argc, char **argv)
     if (cfg->baud >= 0) g_scc_char_cycles = cfg->baud > 0 ? (u32)(CPU_HZ * 10L / cfg->baud) : 100;
     g_mgr_pal = cfg->mgr_pal;
     if (cfg->ssdcc_irq) ssdcc_set_irq_level(cfg->ssdcc_irq);
+    if (cfg->ssdcc_rom) {
+        if (!ssdcc_z80_fit(cfg->ssdcc_rom)) return 1;
+        if (cfg->disk[0] || cfg->disk[1] || cfg->scsi[0])
+            fprintf(stderr, "warning: the Z80-level SSDCC has no floppy or SCSI drives yet; "
+                            "fd0, fd1 and /h0 stay empty\n");
+    }
     if (cfg->smartwatch_time) smartwatch_fit(cfg->smartwatch_time);
     else if (cfg->smartwatch) smartwatch_fit(NULL);
 
@@ -460,6 +466,7 @@ int main(int argc, char **argv)
         }
         via_advance(base_cycles);
         scc_advance(base_cycles);
+        ssdcc_z80_advance();
         audio_advance(base_cycles);
         type_service(base_cycles);
         irq_update();

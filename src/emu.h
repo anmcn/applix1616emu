@@ -134,6 +134,17 @@ int ssdcc_irq(void);         /* level of a pending EIRQ1, else 0 */
 void ssdcc_int_ack(int level); /* CPU acknowledged an interrupt at this level */
 void ssdcc_use_drive(bool drive0); /* fit the card; drive0: /h0, /h1 from the ID 0 drive's table */
 
+/* ---- ssdcc_z80.c: the card at the Z80 level (--ssdcc-rom) ---- */
+bool ssdcc_z80_fit(const char *rom_path); /* binary dump or Intel hex */
+bool ssdcc_z80_fitted(void);
+void ssdcc_z80_advance(void); /* run the Z80 up to emu_now() */
+u8 ssdcc_z80_read(u32 addr);
+void ssdcc_z80_write(u32 addr, u8 v);
+void ssdcc_z80_reset(void);
+bool ssdcc_z80_eirq(void);
+void ssdcc_z80_clear_eirq(void);
+void ssdcc_z80_report(void);
+
 /* ---- ncr5380.c: memory board SCSI ---- */
 void ncr_init(void);
 void ncr_set_present(bool fitted); /* the memory board is fitted */

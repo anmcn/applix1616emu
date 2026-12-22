@@ -18,7 +18,7 @@ CFLAGS  ?= -O2 -g
 CFLAGS  += -Wall -Wextra -std=gnu11 $(SDL_CFLAGS) -I$(MUS) -Isrc
 MUSCFLAGS := -O2 -g -w -I$(MUS) -include src/musashi_hooks.h $(MUSFLAGS)
 
-SRCS := main bus via6522 scc8530 crtc6845 video serial gui audio ssdcc ncr5380 control crt mouse smartwatch config live hostdir
+SRCS := main bus via6522 scc8530 crtc6845 video serial gui audio ssdcc ssdcc_z80 ncr5380 control crt mouse smartwatch config live hostdir
 
 # The window's settings panel (docs/emulator-design.md, "Front ends"):
 # nuklear (vendor/nuklear), or none for a build without one.
@@ -40,7 +40,12 @@ $(BUILD)/panel_nuklear.o: src/nk_config.h
 $(BUILD)/nk_impl.o: src/nk_impl.c src/nk_config.h Makefile | $(BUILD)
 	$(CC) -O2 -g -w $(SDL_CFLAGS) -Ivendor/nuklear -c -o $@ $<
 
-$(BUILD)/emu1616: $(OBJS) $(MUSOBJS) $(PANEL_OBJS) $(BUILD)/romdata.o
+# The SSDCC's Z80 (vendor/z80, superzazu/z80), without the project's warnings.
+$(BUILD)/ssdcc_z80.o: CFLAGS += -Ivendor/z80
+$(BUILD)/z80.o: vendor/z80/z80.c vendor/z80/z80.h Makefile | $(BUILD)
+	$(CC) -O2 -g -w -c -o $@ $<
+
+$(BUILD)/emu1616: $(OBJS) $(MUSOBJS) $(PANEL_OBJS) $(BUILD)/z80.o $(BUILD)/romdata.o
 	$(CC) -o $@ $^ $(SDL_LIBS) -lm
 
 # The built-in ROM: 1616/OS V4.7x (builtin-rom/README.md), as C arrays made by

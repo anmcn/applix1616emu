@@ -42,6 +42,10 @@ static const cfg_setting tab[] = {
     {"ssdcc-irq", CFG_INT, CFG_MACHINE, 0, F(ssdcc_irq), NULL, 0, 7, "--ssdcc-irq LEVEL",
      "link the SSDCC's EIRQ1 to this 68000 level (1, 5, 6 or 7; Minix\n"
      "needs 1 or 5); default not linked (0), as 1616/OS polls"},
+    {"ssdcc-rom", CFG_PATH, CFG_MACHINE, 0, F(ssdcc_rom), NULL, 0, 0, "--ssdcc-rom FILE",
+     "run the SSDCC's own Z80 firmware (a ROM dump or Intel hex file)\n"
+     "instead of the built-in command-level card; experimental: no\n"
+     "floppy or SCSI drives yet (docs/ssdcc-emulation.md)"},
     SCSI(0), SCSI(1), SCSI(2), SCSI(3), SCSI(4), SCSI(5), SCSI(6), SCSI(7),
     {"control", CFG_PATH, CFG_HOST, 0, F(control), NULL, 0, 0, "--control PATH",
      "control socket for disk changes and resets (tools/emu1616ctl)"},
