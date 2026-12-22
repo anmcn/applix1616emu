@@ -112,6 +112,30 @@ python3 tools/cpmdisk.py put $D/a.ds80 some.com SOME.COM
    to add programs to C:. Copy the changed file back onto the loader disk
    (step 1) so that step 4 copies it to `/rd`.
 
+8. For a disk of programs with a directory lister, use the ZSDOS
+   distribution disk. ZSDOS is a CP/M BDOS replacement by Harold F. Bower
+   and Cameron W. Cotrill, released under the GPL in 1998
+   ([zsdos.htm](http://www.gaby.de/ftp/pub/cpm/znode51/specials/zsdossrc/zsdos.htm)).
+   Its `zsdos2.zip` holds the assembled programs, which
+   `tools/zsdosdisk.sh` puts on a new `.ds80` disk (46 files, 426 KB
+   free):
+
+```sh
+curl -o $D/zsdos2.zip http://www.gaby.de/ftp/pub/cpm/znode51/specials/zsdossrc/zsdos2.zip
+tools/zsdosdisk.sh $D/zsdos2.zip $D/zsdos.ds80
+./build/emu1616 --dip 80 --ssdcc-rom rom/ssdcromv.22 --fd0 $D/zsdos.ds80 --fd1 $D/loader.raw
+```
+
+   (The site's HTTPS certificate has expired; plain HTTP works.) Under
+   ZRDOS these work: `ZXD` (directory list, Space for more), `FILEATTR`
+   (lists the files with their attributes), `COPY` (copies and verifies;
+   `copy a:x.com=a:zcal.com`), `DATSWEEP` (full-screen file manager),
+   `ZPATH` (shows the ZCPR3 path) and `ZCAL` ("No clock", then its help).
+   `TD` and `ZSCONFIG` stop with "ZSDOS or ZDDOS is required" and "DOS is
+   not ZSDOS or ZDDOS". `FILEDATE` wants a DateStamper disk ("!!!TIME&.DAT
+   missing"). The rest (`SETTERM`, `ZCNFG`, `PUTDS`, `INITDIR` and the
+   stamp and clock tools) have not been tried; most are for ZSDOS itself.
+
 ## How it works
 
 The loader sends `Z80.SYS` into the card's RAM at `6000` with the V2.2 ROM's
@@ -130,8 +154,10 @@ it. `docs/ssdcc-emulation.md`, "ZRDOS", has the details.
 - Leaving ZRDOS and returning to 1616/OS (`68K.SYS` asks "Return to
   ZRDOS?", and `ZSTOP.XREL` turns ZRDOS off) has not been tried.
 - The ZRDOS system disk itself, with ZCPR3's transient utilities (`DIR` and
-  others), is not in the library. Only the RAM drive's programs are
-  available.
+  others), is not in the library. The RAM drive's programs and the ZSDOS
+  disk's (step 8) stand in for it.
+- Running ZSDOS itself in place of ZRDOS's BDOS (`ZSDOS.ZRL` at `D000`
+  under the Applix BIOS) has not been tried; it would no longer be ZRDOS.
 - Whether real Microbee DS80 disks number their sectors as this format
   does, and so whether Microbee images can be used directly, is not known
   (`docs/ssdcc-emulation.md`, open item 14).

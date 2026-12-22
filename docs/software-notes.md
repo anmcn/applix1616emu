@@ -238,7 +238,9 @@ the Z80's command flag, motor on from the WD1772, the format):
 State (V4.7x and V4.5a): boots to the `A0>` prompt; the RAM drive's programs
 run, `MCOPY` copies to drive A and verifies, and `SSFORMAT` formats it. a052
 itself does not boot (its 1989 drivers crash `startup`), and the ZRDOS system
-disk with ZCPR3's utilities is not in the library.
+disk with ZCPR3's utilities is not in the library. The GPL ZSDOS distribution
+disk's programs stand in for it (`tools/zsdosdisk.sh`): `ZXD`, `COPY`,
+`FILEATTR`, `DATSWEEP` and `ZPATH` run; `TD` and `ZSCONFIG` need ZSDOS.
 
 ## Open items
 
