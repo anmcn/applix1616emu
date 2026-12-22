@@ -9,12 +9,16 @@
  *
  * Registers, offsets from $FFFFC1:
  *   +0  DATA      read: next byte from the card; write: byte to the card
- *   +2  INTZ      write: interrupt the Z80 (ignored); read: clear 68K int
+ *   +2  INTZ      write: interrupt the Z80 (ignored); read: clear EIRQ1
  *   +8  RXRDY     bit 7 set when a byte from the card is waiting
  *   +10 TXRDY     bit 7 set when the card can take a byte (always, here)
  *   +12 COMMAND   bit 7 set if the Z80 sent a command (never, here)
  *   +16 CMND      write: start a command
  * The card answers immediately, so the driver's timeouts never run out.
+ *
+ * EIRQ1, the card's interrupt to the 68000, is raised when command $0D has
+ * set the interrupt flag and a block read or write finishes, as Minix expects.
+ * It reaches the CPU only when --ssdcc-irq gives the INT LEVEL strap.
  *
  * A whole-drive image on SCSI ID 0 (--scsi 0=FILE, the memory board's disk)
  * also serves /h0 and /h1 when they have no image of their own: the card maps
@@ -43,7 +47,7 @@
 /* Commands (ksrc/include/ssdd.h) */
 enum {
     DCC_BLKREAD = 1, DCC_BLKWRITE = 2, DCC_ERRMES = 3, DCC_FLUSH = 6,
-    DCC_GETDDROMVER = 10, DCC_SENDSSROMVER = 11, DCC_SETSTEP = 12,
+    DCC_GETDDROMVER = 10, DCC_SENDSSROMVER = 11, DCC_SETSTEP = 12, DCC_SETINT = 13, DCC_GETINT = 14,
     DCC_NEWDISK = 64, DCC_RES0 = 65, DCC_RES2 = 67,
 };
 
@@ -79,6 +83,17 @@ static struct unit {
     u32 reads, writes;
 } units[NUNITS] = {[0 ... NUNITS - 1] = {.img.fd = -1, .next.fd = -1}};
 static bool present;
+
+/* EIRQ1 (docs/ssdcc-emulation.md, "Interrupts"). The V2.2 firmware raises it
+ * before the status byte of each block read or write while the flag set by
+ * $0D is non-zero. Reading SCLRINT clears it, and so does the interrupt
+ * acknowledge: Minix never reads SCLRINT, so the line must drop by itself, as
+ * a pulse from the V2.0 firmware Minix asks for would. */
+static int irq_level;  /* INT LEVEL strap; 0 = not linked */
+static u8 intflags[2]; /* from $0D, one bit per unit; only zero or non-zero matters */
+static bool irq_pending;
+static u64 irq_at;
+#define IRQ_DELAY 4000 /* CPU cycles from the last command byte to EIRQ1 */
 
 /* Bytes waiting for the 68000 */
 static u8 outq[BLK + 8];
@@ -329,6 +344,23 @@ void ssdcc_status(char *buf, size_t len)
 static void out_reset(void) { outlen = outpos = 0; }
 static void out_byte(u8 b) { if (outlen < (int)sizeof outq) outq[outlen++] = b; }
 
+/* The firmware raises EIRQ1 just before it sends a block command's status byte. */
+static void raise_irq(void)
+{
+    if (!(intflags[0] | intflags[1])) return;
+    irq_pending = true;
+    irq_at = emu_now() + IRQ_DELAY;
+}
+
+void ssdcc_set_irq_level(int level) { irq_level = level; }
+
+int ssdcc_irq(void) { return irq_level && irq_pending && emu_now() >= irq_at ? irq_level : 0; }
+
+void ssdcc_int_ack(int level)
+{
+    if (level == irq_level && ssdcc_irq()) irq_pending = false;
+}
+
 static int check_unit(int n, u32 block)
 {
     if (n >= NUNITS) return E_UNIT;
@@ -347,6 +379,7 @@ static void do_read(int n, u32 block)
     if (ec == E_OK && pread(units[n].img.fd, buf, BLK, units[n].img.base + (off_t)block * BLK) != BLK)
         ec = E_NOTFOUND;
     if (g_log_io) emu_log("SSDCC read unit %d block %u -> %d", n, block, ec);
+    raise_irq();
     out_byte((u8)ec);
     if (ec == E_OK) {
         for (int i = 0; i < BLK; i++) out_byte(buf[i]);
@@ -362,6 +395,7 @@ static void do_write(int n, u32 block)
         ec = E_WPROT;
     if (g_log_io) emu_log("SSDCC write unit %d block %u -> %d", n, block, ec);
     if (ec == E_OK) units[n].writes++;
+    raise_irq();
     out_byte((u8)ec);
 }
 
@@ -380,8 +414,9 @@ static void command(u8 c)
     argn = 0;
     switch (c) {
     case DCC_GETDDROMVER: out_byte(VERSION); cmd = 0; break;
+    case DCC_GETINT: out_byte(intflags[0]); out_byte(intflags[1]); cmd = 0; break;
     case DCC_BLKREAD: case DCC_BLKWRITE: case DCC_ERRMES: case DCC_FLUSH:
-    case DCC_SENDSSROMVER: case DCC_SETSTEP: case DCC_NEWDISK:
+    case DCC_SENDSSROMVER: case DCC_SETSTEP: case DCC_NEWDISK: case DCC_SETINT:
         break;
     default:
         /* Reset levels need nothing. Z80 memory access, format and the SCSI
@@ -408,6 +443,13 @@ static void data_in(u8 v)
     case DCC_SETSTEP:
         if (++argn == 2) cmd = 0;
         break;
+    case DCC_SETINT:
+        intflags[argn++] = v;
+        if (argn == 2) {
+            if (g_log_io) emu_log("SSDCC interrupt flags %02x%02x", intflags[0], intflags[1]);
+            cmd = 0;
+        }
+        break;
     case DCC_NEWDISK: /* the card re-reads the partition table */
         map_drive(false);
         cmd = 0;
@@ -429,7 +471,11 @@ u8 ssdcc_read(u32 a)
         return last_out;
     case 0x09: return outpos < outlen ? 0x80 : 0x00;
     case 0x0B: return 0x80;
-    default: return 0x00; /* CLRINT, COMMAND: no Z80 interrupts are raised */
+    case 0x03: /* SCLRINT */
+        irq_pending = false;
+        irq_update();
+        return 0x00;
+    default: return 0x00; /* COMMAND: the Z80 never sends commands here */
     }
 }
 
@@ -446,6 +492,8 @@ void ssdcc_write(u32 a, u8 v)
 void ssdcc_reset(void)
 {
     cmd = 0;
+    intflags[0] = intflags[1] = 0;
+    irq_pending = false;
     out_reset();
 }
 

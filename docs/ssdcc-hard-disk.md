@@ -269,7 +269,7 @@ Commands not covered above, with the bytes sent after the command byte:
 | Command | Bytes sent | Reply | Use |
 |---|---|---|---|
 | `$04` format floppy | unit, magic word `$B57E`, track count, 10-byte sector order | error byte | `blockdev` uses 1, 4, 2, 5, 3 on side 0 and 3, 1, 4, 2, 5 on side 1 |
-| `$0D` set interrupt | 2 bytes, one bit per unit (bit 7 of the first is unit 0) | none | interrupt the 68000 before the error byte; for Minix, unused by 1616/OS; only zero or non-zero is tested |
+| `$0D` set interrupt | 2 bytes, one bit per unit (bit 7 of the first is unit 0) | none | interrupt the 68000 before the error byte; for Minix, unused by 1616/OS; only zero or non-zero is tested; emulated (`--ssdcc-irq`) |
 | `$0E` read interrupt flags | none | 2 bytes | |
 | `$10` read sector | unit, size code (0 = 128 to 3 = 1024 bytes), track, sector (from 1), side | error byte, then the data if it is 0 | floppies only; used by a077's MS-DOS disk tool `dos.exec` |
 | `$11` write sector | as `$10`, then the data | error byte | |

@@ -101,12 +101,15 @@ void emu_log(const char *fmt, ...)
 void irq_update(void)
 {
     int level = via_casirq() ? 4 : scc_irq() ? 3 : via_irq() ? 2 : 0;
+    int ssdcc = ssdcc_irq();
+    if (ssdcc > level) level = ssdcc;
     m68k_set_irq(level);
 }
 
 int cpu_int_ack(int level)
 {
-    (void)level;
+    ssdcc_int_ack(level);
+    irq_update();
     return M68K_INT_ACK_AUTOVECTOR;
 }
 
@@ -194,6 +197,8 @@ static void usage(const char *a0)
             "  --smartwatch-time \"Y-M-D H:M:S\"  the same, starting at the given time (1980 to 2079)\n"
             "  --fd0 IMG --fd1 IMG         floppy images for the SSDCC card (/f0, /f1; 1 KB blocks)\n"
             "  --hd0 IMG --hd1 IMG         SCSI disk images behind the SSDCC (/h0, /h1)\n"
+            "  --ssdcc-irq LEVEL           link the SSDCC's EIRQ1 to this 68000 level (1, 5, 6 or 7; Minix\n"
+            "                              needs 1 or 5); default not linked, as 1616/OS polls\n"
             "                              images are written in place; make them read only to protect them\n"
             "                              IMG \"empty\" fits the card with nothing in that unit\n"
             "  --scsi ID=IMG               whole-drive disk on the memory board's SCSI (ID 0-7, repeatable;\n"
@@ -288,6 +293,14 @@ int main(int argc, char **argv)
         else if (OPT("--fd1")) disk[1] = n;
         else if (OPT("--hd0")) disk[2] = n;
         else if (OPT("--hd1")) disk[3] = n;
+        else if (OPT("--ssdcc-irq")) {
+            int lv = atoi(n);
+            if (lv < 1 || lv > 7 || (lv >= 2 && lv <= 4)) {
+                fprintf(stderr, "--ssdcc-irq: level 1, 5, 6 or 7 (2 to 4 are the VIA, SCC and cassette)\n");
+                return 2;
+            }
+            ssdcc_set_irq_level(lv);
+        }
         else if (OPT("--scsi")) {
             char *eq;
             long id = strtol(n, &eq, 10);

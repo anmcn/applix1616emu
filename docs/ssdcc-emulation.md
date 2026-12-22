@@ -107,10 +107,17 @@ ZRXRDY the complement of STXRDY, so each direction is a single one-byte
 latch with a full flag. The emulator's command-level card already decodes
 these addresses (`SSDCC_LO` in `src/bus.c`).
 
-Interrupts: the 68000 can interrupt the Z80 (strapped to /INT or /NMI), and
-the Z80 can raise EIRQ1 on the 68000 (strapped to a 68000 level on the main
-board). 1616/OS uses neither. The SCSI chip's IRQ goes to the Z80's NMI on
-cards running odd-numbered SCSI ROMs (V2.1, V2.3); V2.0 and V2.2 poll.
+Interrupts: the 68000 can interrupt the Z80 (strapped to /INT or /NMI), and the
+Z80 can raise EIRQ1 on the 68000 (strapped to a 68000 level on the main board).
+1616/OS uses neither. Minix uses EIRQ1 (`docs/software-notes.md`, "Minix"). The
+V2.2 ROM raises it (`OUT (10h)` with 0, at `$1E83`) before the status byte of a
+block command while the flag set by `$0D` is non-zero, and lowers it (`OUT
+(10h)` with 1, `$1E87`) only at its warm start. The card manual says the 68000
+clears it by reading SCLRINT. Minix never does, and it starts its processes with
+the interrupt mask at 0, so a latched EIRQ1 would interrupt it forever. Its
+install notes ask for the V2.0 ROM, which may pulse the line instead (open item
+8). The SCSI chip's IRQ goes to the Z80's NMI on cards running odd-numbered SCSI
+ROMs (V2.1, V2.3); V2.0 and V2.2 poll.
 
 WD1772: its INTRQ is not connected; the firmware polls the status register,
 including DRQ for each data byte. So the FDC model needs no interrupt, but
@@ -252,7 +259,12 @@ a disassembly. ZRDOS was sold, so the images are for local use only.
 ## The emulator today
 
 `src/ssdcc.c` implements block read and write, error message, flush, ROM
-version (`$22`), step rate, new disk and the reset levels. Format, Z80
+version (`$22`), step rate, new disk, the reset levels and the interrupt
+flag (`$0D` set, `$0E` read). With `--ssdcc-irq LEVEL` (the INT LEVEL
+strap), EIRQ1 rises about 4,000 CPU cycles after a block read or write
+while the flag is set. It drops when the 68000 reads SCLRINT or when the
+CPU acknowledges that level, so it behaves as a pulse. Without the option
+the line is not linked, as on a standard machine. Format, Z80
 memory access and call, sector access, the SCSI commands and the Z80 serial
 port are ignored (logged with `--log-io`). Error codes are the emulator's
 own; the texts are the V2.2 ROM's, with the drive number filled in. Disk
@@ -354,3 +366,7 @@ level comes next, build phase 1 and disassemble only where the ROM stalls.
    `Z80.SYS` disassembled.
 7. How ZRDOS and `68K.SYS` talk: the commands used over the card's
    handshake, and which disks ZRDOS uses.
+8. How EIRQ1 drops on a real card when the 68000 does not read SCLRINT, as
+   with Minix: whether the V2.0 ROM pulses port `10`, or the main board
+   clears the request on acknowledge. The emulator clears it on acknowledge.
+   Needs the V2.0 ROM or the card schematic.

@@ -61,8 +61,9 @@ Peripheral details:
    `$FF` or zero. Missing optional cards (SSDCC, SCSI board) must behave this
    way.
 3. **Interrupts (autovectored).** Level 2 VIA, level 3 SCC, level 4 cassette
-   (not emulated). The 68000 takes a 3-bit level on IPL0 to IPL2; the emulator
-   keeps the highest pending level and updates it whenever a source changes.
+   (not emulated), and the SSDCC's EIRQ1 at the level given by `--ssdcc-irq`.
+   The 68000 takes a 3-bit level on IPL0 to IPL2; the emulator keeps the highest
+   pending level and updates it whenever a source changes.
 4. **Byte lane rules.** SCC and VIA sit on the upper data byte (even
    addresses); latches and the input port on the lower byte (odd addresses).
    The bus layer must present the correct lane for byte, word and long
@@ -360,6 +361,9 @@ not modelled: the emulator answers the byte protocol that the OS driver
   blocks) load as they are, once unzipped. Without `--hd0` or `--hd1`, a
   whole-drive image on `--scsi 0=` serves those units instead ("Memory
   board SCSI").
+- `--ssdcc-irq LEVEL` links the card's EIRQ1 to a 68000 level (1, 5, 6 or
+  7), as the INT LEVEL strap does. 1616/OS polls the card and needs none;
+  Minix needs level 1 (`docs/ssdcc-emulation.md`, "The emulator today").
 - The card answers at `$FFFFC0`-`$FFFFDF` (odd lane) only when at least one
   unit is given, as an image or as `empty` (the card fitted, nothing in that
   unit). Without one the OS's presence probe takes a bus error and no disk

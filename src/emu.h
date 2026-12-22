@@ -119,6 +119,9 @@ bool ssdcc_busy(void);       /* in the middle of a command */
 bool ssdcc_change(int unit, const char *path, char *msg, size_t len); /* path NULL = eject */
 void ssdcc_cold_reset(void); /* apply held SCSI disk changes */
 void ssdcc_status(char *buf, size_t len);
+void ssdcc_set_irq_level(int level); /* INT LEVEL strap for EIRQ1; 0 = not linked */
+int ssdcc_irq(void);         /* level of a pending EIRQ1, else 0 */
+void ssdcc_int_ack(int level); /* CPU acknowledged an interrupt at this level */
 void ssdcc_use_drive(bool hd0, bool hd1); /* map /h0, /h1 through the SCSI ID 0 drive's table */
 
 /* ---- ncr5380.c: memory board SCSI ---- */
