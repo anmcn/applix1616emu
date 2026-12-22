@@ -18,6 +18,7 @@ usage: emu1616ctl [-s SOCKET] COMMAND [ARGS...]
                             image or "empty"), serial-a, serial-b, crt-blur
   save PATH                 write the settings as a config file for
                             emu1616 --config PATH
+  panel open|close          show or hide the window's settings panel
   help
 
 SOCKET is the emulator's --control PATH; it defaults to $EMU1616_CONTROL.

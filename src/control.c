@@ -16,6 +16,7 @@
  *   get [KEY]              settings as "key = value" lines (config.h), or one
  *   set KEY VALUE          change a live setting (fd0..hd1, serial-a/b, crt-blur)
  *   save PATH              write the current settings as a config file
+ *   panel open|close       show or hide the window's settings panel
  *   help
  *
  * insert, eject and serial are set fd0.., set serial-a.. under other names.
@@ -116,7 +117,7 @@ static bool run_command(struct client *c, char *line)
 
     if (!verb || !strcmp(verb, "help")) {
         reply(c, "ok\nstatus\ninsert fd0|fd1|hd0|hd1 PATH\neject fd0|fd1|hd0|hd1\nreset [cold]\ntype TEXT\n"
-                 "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\nget [KEY]\nset KEY VALUE\nsave PATH\n");
+                 "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\nget [KEY]\nset KEY VALUE\nsave PATH\npanel open|close\n");
     } else if (!strcmp(verb, "status")) {
         int n = snprintf(out, sizeof out, "ok\ntime: %.3f s\nkeys queued: %zu\n", (double)emu_now() / CPU_HZ,
                          emu_keys_queued());
@@ -193,6 +194,10 @@ static bool run_command(struct client *c, char *line)
         bool ok = config_save(&g_cfg, p, msg, sizeof msg);
         snprintf(out, sizeof out, ok ? "ok\nsettings written to %.900s\n" : "error: %s\n", ok ? p : msg);
         reply(c, out);
+    } else if (!strcmp(verb, "panel")) {
+        bool open = unit && !strcmp(unit, "open");
+        if (!unit || (!open && strcmp(unit, "close"))) { reply(c, "error: panel open|close\n"); return true; }
+        reply(c, gui_panel(open) ? "ok\n" : "error: no settings panel (headless, --no-panel or make PANEL=none)\n");
     } else if (!strcmp(verb, "reset")) {
         bool cold = unit && !strcmp(unit, "cold");
         if (unit && !cold) { reply(c, "error: reset takes \"cold\" or nothing\n"); return true; }

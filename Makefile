@@ -19,6 +19,12 @@ CFLAGS  += -Wall -Wextra -std=gnu11 $(SDL_CFLAGS) -I$(MUS) -Isrc
 MUSCFLAGS := -O2 -g -w -I$(MUS) -include src/musashi_hooks.h $(MUSFLAGS)
 
 SRCS := main bus via6522 scc8530 crtc6845 video serial gui audio ssdcc ncr5380 control crt mouse smartwatch config live
+
+# The window's settings panel (docs/emulator-design.md, "Front ends"):
+# nuklear (vendor/nuklear), or none for a build without one.
+PANEL ?= nuklear
+SRCS += panel_$(PANEL)
+PANEL_OBJS := $(if $(filter nuklear,$(PANEL)),$(BUILD)/nk_impl.o)
 OBJS := $(SRCS:%=$(BUILD)/%.o)
 MUSOBJS := $(BUILD)/m68kcpu.o $(BUILD)/m68kops.o $(BUILD)/m68kdasm.o $(BUILD)/softfloat.o
 
@@ -27,7 +33,14 @@ all: $(BUILD)/emu1616
 # The CRT simulation does per-pixel float work on every changed frame; -O3 makes it about 30% faster.
 $(BUILD)/crt.o: CFLAGS += -O3
 
-$(BUILD)/emu1616: $(OBJS) $(MUSOBJS) $(BUILD)/romdata.o
+$(BUILD)/panel_nuklear.o: CFLAGS += -Ivendor/nuklear
+$(BUILD)/panel_nuklear.o: src/nk_config.h
+
+# Nuklear itself, without the project's warnings.
+$(BUILD)/nk_impl.o: src/nk_impl.c src/nk_config.h Makefile | $(BUILD)
+	$(CC) -O2 -g -w $(SDL_CFLAGS) -Ivendor/nuklear -c -o $@ $<
+
+$(BUILD)/emu1616: $(OBJS) $(MUSOBJS) $(PANEL_OBJS) $(BUILD)/romdata.o
 	$(CC) -o $@ $^ $(SDL_LIBS) -lm
 
 # The built-in ROM: 1616/OS V4.7x (builtin-rom/README.md), as C arrays made by
@@ -45,7 +58,7 @@ $(BUILD)/romdata.c: $(BUILD)/bin2c $(BUILTIN_ROM)
 $(BUILD)/romdata.o: $(BUILD)/romdata.c
 	$(CC) -c -o $@ $<
 
-$(BUILD)/%.o: src/%.c src/emu.h src/config.h Makefile | $(BUILD)
+$(BUILD)/%.o: src/%.c src/emu.h src/config.h src/panel.h Makefile | $(BUILD)
 	$(CC) $(CFLAGS) $(MUSFLAGS) -c -o $@ $<
 
 $(BUILD)/m68kmake: $(MUS)/m68kmake.c | $(BUILD)

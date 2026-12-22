@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "emu.h"
+#include "panel.h"
 
 #define VW 640
 #define VH 480 /* the monitor is 4:3 whatever the pixel mode */
@@ -20,6 +21,9 @@ static bool crt_shown;      /* crt_tex holds the current picture */
 static u32 *pixels;
 static int want_reset; /* 1 = warm (F11), 2 = power cycle (Ctrl+Shift+F11) */
 static bool grabbed;   /* the host mouse drives the serial mouse */
+static bool panel_ok;    /* a settings panel is built in and was started */
+static bool panel_shown; /* it has the input */
+static bool held[128];   /* XT keys the 1616 has been told are down */
 
 /* Capture the host mouse for the serial mouse, or release it. */
 static void set_grab(bool on)
@@ -103,12 +107,33 @@ bool gui_init(void)
     if (crt_tex) SDL_SetTextureScaleMode(crt_tex, SDL_ScaleModeLinear);
     crt_px = calloc(CRT_W * CRT_H, sizeof *crt_px);
     if (!crt_tex || !crt_px) g_crt = false;
+    panel_ok = g_cfg.panel && panel_init(win, ren);
     return tex && pixels;
+}
+
+/* Show or hide the settings panel. While it is shown the 1616 gets no input,
+ * so the keys it holds down are released first and the mouse is let go. */
+bool gui_panel(bool show)
+{
+    if (!panel_ok) return false;
+    if (show && !panel_shown) {
+        if (grabbed) set_grab(false);
+        for (int c = 0; c < 128; c++)
+            if (held[c]) { via_key_push((u8)(c | 0x80)); held[c] = false; }
+        panel_open();
+    }
+    panel_shown = show;
+    return true;
 }
 
 static void key_event(const SDL_KeyboardEvent *k)
 {
     bool ctrl_shift = (k->keysym.mod & KMOD_CTRL) && (k->keysym.mod & KMOD_SHIFT);
+    if (k->keysym.scancode == SDL_SCANCODE_F9 && ctrl_shift) { /* settings panel; not passed on */
+        if (k->state == SDL_PRESSED && !k->repeat) gui_panel(!panel_shown);
+        return;
+    }
+    if (panel_shown) return;
     if (k->keysym.scancode == SDL_SCANCODE_F10 && ctrl_shift) { /* release the mouse; not passed on */
         if (k->state == SDL_PRESSED && grabbed) set_grab(false);
         return;
@@ -132,6 +157,7 @@ static void key_event(const SDL_KeyboardEvent *k)
     if (k->keysym.scancode == SDL_SCANCODE_F11 || k->keysym.scancode == SDL_SCANCODE_F12) return;
     u8 c = (size_t)k->keysym.scancode < sizeof xt ? xt[k->keysym.scancode] : 0;
     if (!c) return;
+    held[c & 0x7F] = k->state == SDL_PRESSED;
     via_key_push(k->state == SDL_PRESSED ? c : (u8)(c | 0x80));
 }
 
@@ -139,10 +165,16 @@ static void key_event(const SDL_KeyboardEvent *k)
 bool gui_frame(int *reset_req, bool *shot_req)
 {
     SDL_Event e;
+    bool panel_input = panel_shown;
+    if (panel_input) panel_input_begin();
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) return false;
-        if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) key_event(&e.key);
-        else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) mouse_button(&e.button);
+        if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) key_event(&e.key); /* Ctrl+Shift+F9 still toggles */
+        if (panel_shown) {
+            if (panel_input) panel_event(&e);
+            continue;
+        }
+        if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) mouse_button(&e.button);
         else if (e.type == SDL_MOUSEMOTION && grabbed) mouse_move(e.motion.xrel, e.motion.yrel);
         else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST && grabbed) set_grab(false);
     }
@@ -161,6 +193,7 @@ bool gui_frame(int *reset_req, bool *shot_req)
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
         SDL_RenderCopy(ren, crt_tex, NULL, NULL);
+        if (panel_shown && !panel_draw()) panel_shown = false;
         SDL_RenderPresent(ren);
     } else if (drawn) {
         SDL_UpdateTexture(tex, NULL, pixels, MAXW * 4);
@@ -169,6 +202,7 @@ bool gui_frame(int *reset_req, bool *shot_req)
         SDL_Rect src = { 0, 0, w, h };
         SDL_Rect dst = { 16, 12, VW - 32, VH - 24 }; /* small border all round */
         SDL_RenderCopy(ren, tex, &src, &dst);
+        if (panel_shown && !panel_draw()) panel_shown = false;
         SDL_RenderPresent(ren);
     }
     return true;
@@ -183,6 +217,7 @@ void gui_display_changed(void)
 
 void gui_shutdown(void)
 {
+    if (panel_ok) panel_shutdown();
     if (crt_tex) SDL_DestroyTexture(crt_tex);
     free(crt_px);
     if (tex) SDL_DestroyTexture(tex);

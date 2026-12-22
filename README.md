@@ -82,6 +82,7 @@ Keys in the window:
 | F12 | Screenshot |
 | Ctrl+Shift+F12 | CRT look: sharp, soft, off |
 | Ctrl+Shift+F10 | Release the captured mouse |
+| Ctrl+Shift+F9 | Settings panel: disks, serial ports, CRT look, reset, save |
 
 ## Documentation
 
@@ -99,4 +100,4 @@ Keys in the window:
 ## Licence
 
 MIT; see [LICENSE](LICENSE). The vendored Musashi and SoftFloat code keep their
-own licences.
+own licences, and Nuklear (`vendor/nuklear`) is MIT or public domain.

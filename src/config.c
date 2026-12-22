@@ -74,6 +74,9 @@ static const cfg_setting tab[] = {
     {"audio", CFG_BOOL, CFG_HOST, 0, F(audio), NULL, 0, 0, "--no-audio", "no sound device in window mode"},
     {"realtime", CFG_BOOL, CFG_HOST, 0, F(realtime), NULL, 0, 0, "--realtime",
      "pace to 7.5 MHz even when headless"},
+    {"panel", CFG_BOOL, CFG_HOST, 0, F(panel), NULL, 0, 0, "--no-panel",
+     "no settings panel in the window (Ctrl+Shift+F9 opens it); the hot\n"
+     "keys, the control socket and config files still work"},
 };
 #define NTAB (sizeof tab / sizeof tab[0])
 
@@ -100,7 +103,7 @@ void config_defaults(emu_config *c)
 {
     *c = (emu_config){
         .mhz = -1, .ram_exp = 4, .enterproc_fix = -1, .dip = 0xB0, .mgr_pal = 1,
-        .baud = -1, .crt_blur = -1, .audio = 1,
+        .baud = -1, .crt_blur = -1, .audio = 1, .panel = 1,
     };
     c->serial[0] = sdup("null");
     c->serial[1] = sdup("null");

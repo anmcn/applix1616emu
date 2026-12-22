@@ -91,6 +91,7 @@ Peripheral details:
 | `main.c` | Command line, scheduler | Settings from `config.c`, test and debug options, the main loop |
 | `config.c` | Settings | The settings table, options, config files; see "Configuration" |
 | `live.c` | Live changes | Disk, serial and CRT changes on a running machine; see "Live changes" |
+| `panel_nuklear.c` | Settings panel | Nuklear panel over the screen (`panel.h`; `make PANEL=none` leaves it out); see "Front ends" |
 
 ### Timing model
 
@@ -506,12 +507,12 @@ original disks.
 `--control PATH` opens a Unix socket (mode 0600, owner only) and
 `tools/emu1616ctl` sends it one command per connection: `status`, `insert UNIT
 PATH`, `eject UNIT`, `reset [cold]`, `type TEXT`, `mouse DX DY [BUTTONS]` and
-`serial a|b SPEC|unplug` (see "Host serial ports"), and `get`, `set KEY VALUE`
-and `save PATH` (see "Configuration"). The reply starts with `ok`
-or `error:`. The tool sends absolute paths, because the emulator may run in
-another directory; it reads the socket from `-s PATH` or `$EMU1616_CONTROL`.
-`src/control.c` polls the socket once per emulated frame, so commands run
-between instructions without locks.
+`serial a|b SPEC|unplug` (see "Host serial ports"), `get`, `set KEY VALUE` and
+`save PATH` (see "Configuration"), and `panel open|close` (see "Front ends").
+The reply starts with `ok` or `error:`. The tool sends absolute paths, because
+the emulator may run in another directory; it reads the socket from `-s PATH` or
+`$EMU1616_CONTROL`. `src/control.c` polls the socket once per emulated frame, so
+commands run between instructions without locks.
 
 - A floppy change (`fd0`, `fd1`) takes effect at once. The OS needs no
   signal: after about 2 s idle (`BDTIMEOUT` in `blockio.c`) it re-reads the
@@ -580,26 +581,46 @@ caller tries again next frame. Live settings are the SSDCC units (`fd0` to
 
 #### Front ends
 
-A GUI is planned as a panel drawn in the emulator window, over the screen
-texture, with a small immediate-mode C toolkit (Nuklear is the first choice:
-one vendored header and an SDL2 renderer backend, so no new system
-dependency). It is not built yet. The groundwork keeps the toolkit replaceable:
+The window has a settings panel, drawn over the screen with Nuklear
+(`vendor/nuklear`, v4.13.4: one header and its SDL2 renderer backend, so no
+new system dependency). Ctrl+Shift+F9 opens and closes it, as does the
+control socket's `panel open|close`, which scripts use.
 
-- Toolkit code only lays out the settings table and calls `live_set()`,
-  `config_save()` and the reset request. Widgets follow from the value type
-  and the group; tooltips from the help text. Nothing in `config.c` or
-  `live.c` knows about SDL or a toolkit.
-- The toolkit is to sit behind a small interface in `gui.c` (init with the
-  SDL window and renderer, offer each event and learn whether the panel used
-  it, draw after the screen, shut down), in a file of its own chosen at build
-  time, with a build that has no panel at all. Swapping toolkits means
-  writing that one file again.
-- The panel stays optional for a plain 1990s window: it can be left out of
-  the build, and a `panel` setting (`--no-panel`) turns it off at run time,
-  leaving only the hot keys. It never draws into the frame buffer that
-  `--dump-fb` and the tests read.
-- A front end in another process can use the control socket instead
-  (`get`, `set`, `save`).
+- **Layout from the table.** `src/panel_nuklear.c` gives each live setting a
+  row chosen by its value type: a choice of words is a drop-down, applied at
+  once; a path or device spec is a text field with Apply (or Return) and
+  Eject or Unplug. Rows are grouped as in the table and the help text's first
+  line is the tooltip, so a new live setting appears without panel code.
+  Power-on settings are listed under a fold, Save writes every setting to a
+  path or profile name, and Reset and Power cycle send the reset request.
+  Changes go through `live_set()`; a disk change that has to wait for the
+  SSDCC is retried each frame.
+- **Input.** While the panel is shown it gets every key and mouse event; the
+  1616 gets none. On opening, the keys the 1616 holds down are released (the
+  Ctrl and Shift of Ctrl+Shift+F9 among them) and a captured mouse is let go.
+  The screen keeps its 640 x 480 logical size; the panel is drawn in output
+  pixels so its text stays sharp, and mouse positions are converted. Its size
+  doubles on outputs 1400 pixels high or more.
+- **Swapping the toolkit.** `src/panel.h` is the whole interface (init with
+  the SDL window and renderer, open, input begin, each event, draw, shut
+  down), and `make PANEL=NAME` links `src/panel_NAME.c`. Another toolkit is
+  one new file; `config.c` and `live.c` know nothing about SDL or a toolkit.
+  Nuklear is compiled on its own (`src/nk_impl.c`, options in
+  `src/nk_config.h`) without the project's warnings.
+- **Optional.** `make PANEL=none` builds without it (no Nuklear code is
+  linked), and `--no-panel` (`panel = off`) leaves it out at run time; the
+  window then has only its hot keys, for a plain 1990s machine. The panel
+  never draws into the frame buffer that `--dump-fb` and the tests read.
+- **Nuklear details found in testing.** `NK_KEYSTATE_BASED_INPUT` is needed:
+  without it the backend's Ctrl+letter shortcuts fire when a plain letter's
+  press and release land in one frame (a fast "b" moved the cursor to the
+  start of the line). The backend reads Ctrl from `SDL_GetModState()`, the
+  state after the frame's events, so each key event's own modifiers are set
+  for it. The close button acts on the press, so the release can arrive after
+  the panel is hidden; opening releases every button, or the next mouse move
+  would drag the panel.
+- **Other front ends.** A program in another process can use the control
+  socket (`get`, `set`, `save`).
 
 Host specifics are kept in one place each, so a port to another host changes
 known functions: the profile directory and absolute paths (`config_dir()` and
@@ -777,8 +798,10 @@ Next: check the SCSI model against an image of a real drive (open item
     DTR, RTS, DCD, CTS and break need a check on a real port (a loopback
     plug, see "Host serial ports"). Not modelled: receiving a break, and
     parity and framing errors.
-11. **GUI front end.** Not built; the design is in "Front ends". To decide when
-    it is: the panel's hot key, how start-up settings are edited (a page that
-    saves the settings and power cycles the machine), and how disk images are
-    chosen (a browser over the disk library, or a native file dialog such as
-    tinyfiledialogs). Text size on HiDPI screens needs checking.
+11. **Settings panel.** Built for live settings (see "Front ends"). Not yet:
+    editing power-on settings in the panel (a page that saves them and power
+    cycles the machine), and choosing disk images other than by typing a path
+    (a browser over the disk library, or a native file dialog such as
+    tinyfiledialogs). Checked under Xvfb only, by synthetic clicks and keys;
+    the HiDPI size step (double at 1400 pixels high) is a guess, untried on a
+    real high-density screen.

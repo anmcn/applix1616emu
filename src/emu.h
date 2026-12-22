@@ -159,6 +159,7 @@ bool gui_init(void);
 bool gui_frame(int *reset_req, bool *shot_req);
 void gui_shutdown(void);
 void gui_display_changed(void); /* the CRT look changed */
+bool gui_panel(bool show);       /* show or hide the settings panel; false: there is none */
 
 /* ---- video.c ---- */
 /* Render the display into 32-bit 0x00RRGGBB pixels. Returns width/height. */
