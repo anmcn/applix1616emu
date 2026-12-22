@@ -23,9 +23,13 @@ running the emulator. Python 3 standard library only.
       build a Minix V1 file system from a Minix mkfs prototype file, as
       Applix Minix's mkfs1616 does; sources under /PREFIX come from host
       directory DIR, relative ones from beside PROTO (names in any case)
-  disklib.py mkfs OUT DIR [--blocks N] [--name VOL]
+  disklib.py mkfs OUT DIR [--blocks N] [--name VOL] [--boot FILE] [--load PATH=ADDR]...
       build a 1616/OS file system image of N 1 KB blocks (default 800, a
-      floppy) holding the host directory tree DIR; names are upper-cased
+      floppy) holding the host directory tree DIR; names are upper-cased.
+      --boot puts FILE (at most 1 KB, such as a001 /SYS/BOOTV3) in the boot
+      block, so the OS boots from the disk and runs its autoexec. --load
+      records the hex load address of a .exec file (as ls shows it, load=$ADDR),
+      which get does not keep
 
 IMAGE is a library ID (a01, b004, sw12), a .raw file, or a .zip holding one.
 IMAGE@N is partition N of a whole-drive SCSI image (the memory board's /sN).
@@ -405,7 +409,8 @@ def fmt(path, e):
         size = e.size_text()
     else:
         size = f"{e.size} blk" if e.is_dir else str(e.size)
-    return f"{e.attrs()} {size:>9} {e.date_text():19} {path}{'/' if e.is_dir else ''}"
+    load = f" load=${e.load:X}" if getattr(e, "load", 0) and not e.is_dir else ""
+    return f"{e.attrs()} {size:>9} {e.date_text():19} {path}{'/' if e.is_dir else ''}{load}"
 
 
 def cmd_ls(args):
@@ -543,13 +548,17 @@ def cmd_mkscsi(args):
     print(out)
     return 0
 
-def build_fs(src, nblocks, volume, mtime=None):
+def build_fs(src, nblocks, volume, mtime=None, boot=None, loads=None):
     """A 1616/OS file system holding the tree at host directory src, laid out as
     the OS lays out a floppy: root block, bitmap, boot block (unused), root
     directory, then each directory's blocks followed by its files, every file
     as its block-map blocks and then its data in one contiguous run. File names
     are upper-cased, as the OS stores them. mtime, if given, replaces every
-    file's date (for reproducible images)."""
+    file's date (for reproducible images). boot, if given, is the boot
+    program: it goes in the boot block, which the root block then names.
+    loads maps a path in the tree ("/BIN/VI.EXEC", upper case) to the load
+    address recorded in its entry, which a .exec file is loaded at."""
+    loads = dict(loads or {})
     if not 8 <= nblocks <= 65535:
         raise FsError("mkfs: 8 to 65535 blocks")
     img = bytearray(nblocks * BLK)
@@ -567,8 +576,8 @@ def build_fs(src, nblocks, volume, mtime=None):
         t = time.localtime(mtime if mtime is not None else os.stat(path).st_mtime)
         return bytes([t.tm_year % 100, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, 0, 0])
 
-    def entry(name, date, size, statbits, bmb):
-        return struct.pack(">32s8sHIiHHH4H", name.encode("latin-1"), date, 0, 0, size, statbits, bmb, 0, 0, 0, 0, 0)
+    def entry(name, date, size, statbits, bmb, load=0):
+        return struct.pack(">32s8sHIiHHH4H", name.encode("latin-1"), date, 0, load, size, statbits, bmb, 0, 0, 0, 0, 0)
 
     def put_dir(path, start):
         names = sorted(os.listdir(path))
@@ -600,7 +609,8 @@ def build_fs(src, nblocks, volume, mtime=None):
                     table = struct.pack(f">{nb}H", *range(first, first + nb))
                     img[bmb * BLK:bmb * BLK + len(table)] = table
                     img[first * BLK:first * BLK + len(data)] = data
-                raw += entry(n.upper(), stamp(p), len(data), 0, bmb)
+                rel = "/" + os.path.relpath(p, src).replace(os.sep, "/").upper()
+                raw += entry(n.upper(), stamp(p), len(data), 0, bmb, loads.pop(rel, 0))
         img[start * BLK:start * BLK + len(raw)] = raw
 
     def dir_blocks(path):
@@ -609,9 +619,17 @@ def build_fs(src, nblocks, volume, mtime=None):
     nroot = dir_blocks(src)
     rootstart = alloc(nroot)
     special = int.from_bytes(hashlib.sha256(f"{volume}{nblocks}".encode()).digest()[:4], "big")
-    img[0:18] = struct.pack(">7HI", nblocks, 0x47, 1, rootstart, nroot, 0, 0, special)
+    bootblock = 0
+    if boot:
+        if len(boot) > BLK:
+            raise FsError(f"mkfs: boot program is {len(boot)} bytes; at most {BLK}")
+        bootblock = nbitmap + 1
+        img[bootblock * BLK:bootblock * BLK + len(boot)] = boot
+    img[0:18] = struct.pack(">7HI", nblocks, 0x47, 1, rootstart, nroot, 0, bootblock, special)
     img[18:18 + DIRENT] = entry("/" + volume.upper(), stamp(src), nroot, DIRECTORY, rootstart)
     put_dir(src, rootstart)
+    if loads:
+        raise FsError(f"mkfs: --load names files not in the tree: {', '.join(sorted(loads))}")
     for b in range(nxt[0]):
         img[BLK + b // 8] |= 0x80 >> (b & 7)
     for b in range(nblocks, nbitmap * 8 * BLK):  # past the end: never free
@@ -627,7 +645,18 @@ def cmd_mkfs(args):
         raise FsError(f"{src}: not a directory")
     nblocks = int(args["blocks"] or 800)
     volume = args["name"] or os.path.basename(os.path.normpath(src))
-    img, used = build_fs(src, nblocks, volume)
+    boot = None
+    if args["boot"]:
+        with open(args["boot"], "rb") as f:
+            boot = f.read()
+    loads = {}
+    for spec in args["load"]:
+        path, _, addr = spec.partition("=")
+        try:
+            loads["/" + path.strip("/").upper()] = int(addr.lstrip("$"), 16)
+        except ValueError:
+            raise FsError(f"mkfs: --load {spec}: want PATH=HEXADDR")
+    img, used = build_fs(src, nblocks, volume, boot=boot, loads=loads)
     Disk(bytes(img), out)  # reads back as a file system
     with open(out, "wb") as f:
         f.write(img)
@@ -974,7 +1003,7 @@ def main(argv):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     fn, need = COMMANDS[argv[1]]
-    args = {"pos": [], "lib": None, "prefix": [], "R": False, "blocks": None, "name": None, "map": [], "time": None}
+    args = {"pos": [], "lib": None, "prefix": [], "R": False, "blocks": None, "name": None, "map": [], "time": None, "boot": None, "load": []}
     it = iter(argv[2:])
     for a in it:
         if a == "--lib":
@@ -983,7 +1012,9 @@ def main(argv):
             args["prefix"].append(next(it, ""))
         elif a == "--map":
             args["map"].append(next(it, ""))
-        elif a in ("--blocks", "--name", "--time"):
+        elif a == "--load":
+            args["load"].append(next(it, ""))
+        elif a in ("--blocks", "--name", "--time", "--boot"):
             args[a[2:]] = next(it, None)
         elif a == "-R":
             args["R"] = True

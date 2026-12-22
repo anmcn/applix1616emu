@@ -242,6 +242,23 @@ python3 tools/disklib.py get "$T/mkfs.img" / "$T/mkfs.out" >/dev/null || { echo 
     && { echo "FAIL disklib mkfs: files differ"; exit 1; }
 python3 tools/disklib.py mkfs "$T/mkfs2.img" "$T/mkfs" --blocks 600 >/dev/null 2>&1 \
     && { echo "FAIL disklib mkfs: overfull image accepted"; exit 1; }
+python3 - "$T/boot.bin" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(bytes(range(256)) + b"BOOT")
+PY
+python3 tools/disklib.py mkfs "$T/mkfs3.img" "$T/mkfs" --blocks 9000 --boot "$T/boot.bin" \
+    --load /sub/small.txt=4000 >/dev/null || { echo "FAIL disklib mkfs --boot --load"; exit 1; }
+python3 - "$T/mkfs3.img" "$T/boot.bin" <<'PY' || { echo "FAIL disklib mkfs: boot block"; exit 1; }
+import struct, sys
+img, boot = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
+bb = struct.unpack(">7H", img[:14])[6]
+assert bb == 3, bb  # 9000 blocks: root block, two bitmap blocks, then the boot block
+assert img[bb * 1024:bb * 1024 + len(boot)] == boot
+PY
+python3 tools/disklib.py ls "$T/mkfs3.img" /SUB | grep -q "/SUB/SMALL.TXT load=\$4000$" \
+    || { echo "FAIL disklib mkfs: load address"; exit 1; }
+python3 tools/disklib.py mkfs "$T/mkfs4.img" "$T/mkfs" --load /nothere=4000 >/dev/null 2>&1 \
+    && { echo "FAIL disklib mkfs: --load of a missing file accepted"; exit 1; }
 echo "ok   disk library: mkfs from a host tree, read back"
 
 # 7. Memory board SCSI (docs/emulator-design.md, "Memory board SCSI"): build a

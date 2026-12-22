@@ -28,6 +28,8 @@ not in ROM V4.5a: it is loaded from `mrdrivers` on the boot disk. How the
 emulator models the port is in `docs/emulator-design.md`, "Memory board
 SCSI".
 
+- A ready drive with the driver, utilities and editors: `tools/mksysdisk.sh`
+  (`docs/howto/system-disk.md`).
 - Attach a whole-drive image with `--scsi 0=drive.img` (ID 0 is `/s0` to
   `/s3`; `xscsidvr.mrd` serves ID 1 as `/x0` to `/x3`). The memory board must
   be fitted (`--ram-exp` 1 or more, the default is 4).
