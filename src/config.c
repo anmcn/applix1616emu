@@ -37,7 +37,8 @@ static const cfg_setting tab[] = {
     {"smartwatch-time", CFG_STR, CFG_MACHINE, 0, F(smartwatch_time), NULL, 0, 0,
      "--smartwatch-time \"Y-M-D H:M:S\"", "the same, starting at the given time (1980 to 2079)"},
     {"fd0", CFG_PATH, CFG_MEDIA, CFG_LIVE, F(disk[0]), "empty", 0, 0, "--fd0 IMG --fd1 IMG",
-     "floppy images for the SSDCC card (/f0, /f1; 1 KB blocks)"},
+     "floppy images for the SSDCC card (/f0, /f1; 1 KB blocks); a name\n"
+     "ending .ds80 is a ZRDOS CP/M disk, for the Z80 level (--ssdcc-rom)"},
     {"fd1", CFG_PATH, CFG_MEDIA, CFG_LIVE, F(disk[1]), "empty", 0, 0, NULL, "SSDCC floppy unit 1 (/f1)"},
     {"ssdcc-irq", CFG_INT, CFG_MACHINE, 0, F(ssdcc_irq), NULL, 0, 7, "--ssdcc-irq LEVEL",
      "link the SSDCC's EIRQ1 to this 68000 level (1, 5, 6 or 7; Minix\n"

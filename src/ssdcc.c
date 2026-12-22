@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -196,6 +197,15 @@ int ssdcc_floppy(int unit, bool *ro, u32 *nblocks)
     *ro = units[unit].img.ro;
     *nblocks = units[unit].img.nblocks;
     return units[unit].img.fd;
+}
+
+/* A floppy unit holds a Microbee DS80 image (name ending .ds80): 512-byte
+ * sectors, for ZRDOS at the Z80 level (wd1772.c). */
+bool ssdcc_floppy_ds80(int unit)
+{
+    if (unit < 0 || unit > 1 || units[unit].img.fd < 0 || !units[unit].img.path) return false;
+    size_t n = strlen(units[unit].img.path);
+    return n >= 5 && !strcasecmp(units[unit].img.path + n - 5, ".ds80");
 }
 
 /* Runtime floppy change. path NULL = eject. Returns false with a reason in msg. */

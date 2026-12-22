@@ -22,7 +22,14 @@
  * the step rates), read sector, write sector, read address, write track
  * (formatting: the ID and data fields written are parsed back into blocks),
  * read track (ends at the second index pulse with no data) and force
- * interrupt. The multiple-sector flag is not modelled. */
+ * interrupt. The multiple-sector flag is not modelled.
+ *
+ * An image whose name ends in .ds80 holds the format ZRDOS's BIOS uses on an
+ * 80-track drive (its format 4) instead: 80 cylinders, two sides, ten 512-byte
+ * sectors numbered 1 to 10 on each side (the BIOS skews them in software, and
+ * CP/M track t is cylinder t / 2, side t % 2), stored in cylinder, side,
+ * sector order. Whether Microbee DS80 disks number side 1 the same way is not
+ * known (docs/ssdcc-emulation.md, open item 14). */
 #include "emu.h"
 
 #include <stdio.h>
@@ -35,10 +42,7 @@
 #define TRACK_BYTES 6250
 #define IDX_LEN (2 * CYC_MS)     /* index pulse width */
 #define NEVER (~0ull)
-#define SECT 1024
-#define NSEC 5
-#define SLOT 1200                /* bytes from one sector's ID to the next */
-#define OFF0 146                 /* index to the first ID: gap 4a, sync, index mark, gap 1 */
+#define MAXSEC 10
 #define DATA_OFF 44              /* ID start to data start: ID, gap 2, sync, data mark */
 #define MAXCYL 84
 
@@ -54,7 +58,20 @@
 
 enum { S_IDLE, S_SPINUP, S_STEP, S_VERIFY, S_SEARCH, S_READ, S_WRITE, S_WTRACK, S_RTRACK, S_END };
 
-static const u8 order[2][NSEC] = {{1, 4, 2, 5, 3}, {3, 1, 4, 2, 5}};
+/* Track layouts. off0 is index to the first ID (gap 4a, sync, index mark,
+ * gap 1), slot the bytes from one ID to the next. */
+static const struct geom {
+    int nsec, size, code, first; /* sectors per side, bytes, length code, first ID */
+    int off0, slot;
+    int lead;                    /* extra transfer before each sector's data (see gds80) */
+    u8 order[2][MAXSEC];         /* sector IDs as they pass the head, per side */
+} g1616 = {5, 1024, 3, 1, 146, 1200, 0, {{1, 4, 2, 5, 3}, {3, 1, 4, 2, 5}}},
+  /* ZRDOS reads one byte more than the sector and drops the first, and writes
+   * one byte from before its buffer first; the WD1772 transfers exactly the
+   * sector, so its loops would wait for ever. The card evidently gives one
+   * extra transfer ahead of the data; it is modelled here as a leading byte,
+   * so that images hold the sectors unshifted (open item 15). */
+  gds80 = {10, 512, 2, 1, 80, 614, 1, {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}}};
 static const u64 step_ms[4] = {6, 12, 2, 3};
 
 static struct {
@@ -77,6 +94,7 @@ static u8 latch;
 
 static int sel(void) { return latch & 0x04 ? 0 : latch & 0x08 ? 1 : -1; }
 static int side(void) { return (latch >> 5) & 1; }
+static const struct geom *geo(void) { return ssdcc_floppy_ds80(sel()) ? &gds80 : &g1616; }
 
 static int disk(int d, bool *ro, u32 *nblocks)
 {
@@ -84,30 +102,38 @@ static int disk(int d, bool *ro, u32 *nblocks)
     return ssdcc_floppy(d, ro, nblocks);
 }
 
+/* The drive motor runs while the latch's motor bit or the chip's MO output
+ * is on. The V2.2 ROM and Greyham's firmware set the latch bit; ZRDOS never
+ * does and relies on MO (docs/ssdcc-emulation.md, open item 13). */
+static bool motor(void) { return (latch & 0x10) || f.mo; }
+
 static bool spinning(void)
 {
     bool ro;
     u32 nb;
-    return (latch & 0x10) && disk(sel(), &ro, &nb) >= 0;
+    return motor() && disk(sel(), &ro, &nb) >= 0;
 }
 
 static u64 next_index(u64 t) { return spinning() ? (t / REV + 1) * REV : NEVER; }
 
-/* Block for an ID on the selected drive's current cylinder, or -1. */
+/* Sector (in units of the layout's sector size) for an ID on the selected
+ * drive, or -1. */
 static int block_of(int cyl, int sd, int sec)
 {
+    const struct geom *g = geo();
     bool ro;
     u32 nb;
-    if (disk(sel(), &ro, &nb) < 0 || sec < 1 || sec > NSEC) return -1;
-    int b = cyl * 10 + sd * NSEC + (sec - 1);
-    return (u32)b < nb ? b : -1;
+    if (disk(sel(), &ro, &nb) < 0 || sec < g->first || sec >= g->first + g->nsec) return -1;
+    u64 b = ((u64)cyl * 2 + sd) * g->nsec + (u64)(sec - g->first);
+    return (b + 1) * g->size <= (u64)nb * 1024 ? (int)b : -1;
 }
 
 static bool formatted(int cyl)
 {
+    const struct geom *g = geo();
     bool ro;
     u32 nb;
-    return disk(sel(), &ro, &nb) >= 0 && (u32)cyl * 10 < nb;
+    return disk(sel(), &ro, &nb) >= 0 && (u64)cyl * 2 * g->nsec * g->size < (u64)nb * 1024;
 }
 
 /* Time of the next ID field at or after t on the selected drive (sector 0 =
@@ -116,11 +142,12 @@ static u64 next_id(u64 t, int want, int *sec)
 {
     int d = sel();
     if (d < 0 || !spinning() || !formatted(drv[d].cyl)) return NEVER;
+    const struct geom *g = geo();
     u64 rev = t / REV * REV;
     for (int r = 0; r < 3; r++, rev += REV)
-        for (int j = 0; j < NSEC; j++) {
-            u64 at = rev + (OFF0 + (u64)j * SLOT) * BYTE;
-            int s = order[side()][j];
+        for (int j = 0; j < g->nsec; j++) {
+            u64 at = rev + (g->off0 + (u64)j * g->slot) * BYTE;
+            int s = g->order[side()][j];
             if (at >= t && (!want || s == want)) { *sec = s; return at; }
         }
     return NEVER;
@@ -154,25 +181,27 @@ static void found(void)
     bool ro;
     u32 nb;
     int fd = disk(d, &ro, &nb);
+    const struct geom *g = geo();
     switch (f.cmd & 0xE0) {
     case 0x80: /* read sector */
         f.blk = block_of(cyl, sd, s);
-        if (pread(fd, f.buf, SECT, (off_t)f.blk * SECT) != SECT) memset(f.buf, 0, SECT);
+        f.buf[0] = 0xFB; /* the leading byte, when the layout has one */
+        if (pread(fd, f.buf + g->lead, g->size, (off_t)f.blk * g->size) != g->size) memset(f.buf + g->lead, 0, g->size);
         f.reads++;
-        f.len = SECT;
-        f.t0 = f.at + DATA_OFF * BYTE;
+        f.len = g->size + g->lead;
+        f.t0 = f.at + (DATA_OFF - g->lead) * BYTE;
         f.state = S_READ;
         break;
     case 0xA0: /* write sector */
         f.blk = block_of(cyl, sd, s);
-        f.len = SECT;
-        f.t0 = f.at + DATA_OFF * BYTE;
+        f.len = g->size + g->lead;
+        f.t0 = f.at + (DATA_OFF - g->lead) * BYTE;
         f.drq = true; /* first byte wanted two bytes after the ID */
         f.state = S_WRITE;
         break;
     default: /* read address: track, side, sector, length, CRC */
         f.blk = -1;
-        f.buf[0] = (u8)cyl, f.buf[1] = (u8)sd, f.buf[2] = (u8)s, f.buf[3] = 3, f.buf[4] = f.buf[5] = 0;
+        f.buf[0] = (u8)cyl, f.buf[1] = (u8)sd, f.buf[2] = (u8)s, f.buf[3] = (u8)g->code, f.buf[4] = f.buf[5] = 0;
         f.len = 6;
         f.t0 = f.at;
         f.state = S_READ;
@@ -220,6 +249,7 @@ static void format_track(void)
     bool ro;
     u32 nb;
     int fd = disk(sel(), &ro, &nb), bad = 0;
+    const struct geom *g = geo();
     for (int i = 0; i + 8 < f.len; i++) {
         if (f.buf[i] != 0xFE || i < 1 || f.buf[i - 1] != 0xF5) continue;
         int t = f.buf[i + 1], s = f.buf[i + 2], r = f.buf[i + 3], n = f.buf[i + 4] & 3;
@@ -227,16 +257,19 @@ static void format_track(void)
         while (j + 1 < f.len && !(f.buf[j] == 0xFB && f.buf[j - 1] == 0xF5)) j++;
         int size = 128 << n;
         if (j + 1 + size > f.len) break;
-        int b = n == 3 && t == drv[sel()].cyl && s == side() ? block_of(t, s, r) : -1;
-        if (b >= 0 && fd >= 0 && pwrite(fd, f.buf + j + 1, SECT, (off_t)b * SECT) == SECT) f.writes++;
+        /* The side byte is checked for the 1616 layout only: what Microbee
+         * formatters write there is not known. */
+        bool sd_ok = g == &gds80 || s == side();
+        int b = n == g->code && t == drv[sel()].cyl && sd_ok ? block_of(t, side(), r) : -1;
+        if (b >= 0 && fd >= 0 && pwrite(fd, f.buf + j + 1, g->size, (off_t)b * g->size) == g->size) f.writes++;
         else bad++;
         i = j + size;
     }
     /* blockdev formats one cylinder past an 800-block disk (0 to 80), which
      * the image has no room for: logged only. */
     if (bad && g_log_io)
-        emu_log("wd1772: cylinder %d side %d: %d formatted sector(s) do not fit the image (1 KB, sectors 1-5)",
-                drv[sel()].cyl, side(), bad);
+        emu_log("wd1772: cylinder %d side %d: %d formatted sector(s) do not fit the image (%d bytes, sectors %d-%d)",
+                drv[sel()].cyl, side(), bad, g->size, g->first, g->first + g->nsec - 1);
 }
 
 /* Run the chip up to time t. */
@@ -322,7 +355,9 @@ static void run(u64 t)
                 bool ro;
                 u32 nb;
                 int fd = disk(sel(), &ro, &nb);
-                if (f.blk >= 0 && fd >= 0 && pwrite(fd, f.buf, SECT, (off_t)f.blk * SECT) == SECT) f.writes++;
+                const struct geom *g = geo();
+                if (f.blk >= 0 && fd >= 0 && pwrite(fd, f.buf + g->lead, g->size, (off_t)f.blk * g->size) == g->size)
+                    f.writes++;
             } else {
                 format_track();
             }
@@ -433,7 +468,7 @@ u8 wd_drive_status(u64 t)
     bool in = disk(d, &ro, &nb) >= 0;
     u8 v = 0x03;
     if (d >= 0 && drv[d].changed) v &= ~0x02;
-    if (in && (latch & 0x10)) v &= ~0x01;
+    if (in && motor()) v &= ~0x01;
     return v;
 }
 

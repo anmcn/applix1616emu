@@ -146,6 +146,7 @@ void ssdcc_z80_clear_eirq(void);
 void ssdcc_z80_report(void);
 
 int ssdcc_floppy(int unit, bool *ro, u32 *nblocks); /* floppy image fd, or -1 */
+bool ssdcc_floppy_ds80(int unit);                   /* the image is a Microbee DS80 disk */
 
 /* ---- wd1772.c: the card's floppy controller and drives (Z80 level) ---- */
 u8 wd_read(int reg, u64 z80_cycles);

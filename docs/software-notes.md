@@ -221,6 +221,25 @@ Setting up, by the hard disk route in b066 `minix.install`:
   stack garbage after the super block's magic and in the last block, which
   `mkminix` writes as zeros; every other block is the same.
 
+## ZRDOS (a052, a093, a108; sw11)
+
+Step-by-step setup: `docs/howto/zrdos.md`.
+
+ZRDOS with ZCPR3 is CP/M 2.2 on the SSDCC's Z80 (Conal Walsh, 1988; sold by
+Applix with the CZPAL and 64 KB of card RAM). It needs the card at the Z80
+level (`--ssdcc-rom`) and runs on the V2.2 ROM. The loader `zrdos` puts
+`Z80.SYS` into the card; `68K.SYS` is the console and serves the RAM drive C:
+from `/RD/ZRDOS.RAM` (sw11). Drive A is a floppy in ZRDOS's own 80-track
+format with 512-byte sectors, a `.ds80` image that `tools/cpmdisk.py` makes
+and fills. What the code does, and what the emulator had to add (the MAP bit,
+the Z80's command flag, motor on from the WD1772, the format):
+`docs/ssdcc-emulation.md`, "ZRDOS".
+
+State (V4.7x and V4.5a): boots to the `A0>` prompt; the RAM drive's programs
+run, `MCOPY` copies to drive A and verifies, and `SSFORMAT` formats it. a052
+itself does not boot (its 1989 drivers crash `startup`), and the ZRDOS system
+disk with ZCPR3's utilities is not in the library.
+
 ## Open items
 
 - The SSEG 2.7 manual (with its screen saver appendix) has not been found.

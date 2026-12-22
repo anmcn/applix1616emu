@@ -311,10 +311,50 @@ loads `Z80.SYS` into the card and `68K.SYS` into the 1616, copying
 "50944 bytes free", "Insert ZRDOS into drive A"). The disks' start-up
 scripts set `option 6` and run `zrdos`; `zstop` disables it.
 
-For the emulator this needs the Z80 level with 64 KB of card RAM and the
-CZPAL's MAP behaviour (open item 6). How ZRDOS reaches its disks (the card's
-floppies, the 1616 RAM disk through `68K.SYS`, or both) is not known without
-a disassembly. ZRDOS was sold, so the images are for local use only.
+The emulator runs a052's build on the V2.2 ROM, with sw11's `ZRDOS.RAM` as
+drive C: (`docs/howto/zrdos.md`; `tests/run.sh` test 10e). What the code
+shows (`Z80.SYS` from offset `80` sits at `C800`; the BIOS is at `DE00`):
+- Start-up: the loader writes `Z80.SYS` to `6000` with the ROM's memory
+  write command and calls it (command `09`). The stub there sets MAP and
+  BANK (`IN A,(08)`, `OR C0h`, `OUT (08),A`) while it runs at `60xx`, takes
+  the system from the 68000 into `C800` until SCOMMAND marks the end, and
+  jumps to `DE00`. The BIOS writes the CP/M vectors at `0000` and `0005`,
+  and `68K.SYS` later jumps through `0001`. So MAP puts RAM at `0000`; the
+  emulator gives RAM0 at `0000`–`7FFF` and RAM1 at `8000`–`FFFF` (open
+  item 6).
+- Handshake: the Z80 sends a byte with `OUT (1C)`, the SDATA latch with A2
+  high, which sets the command flag the 68000 reads at `$FFFFCD` (ZCOMMAND).
+  `68K.SYS` serves the console and drive C:, the RAM drive in
+  `/RD/ZRDOS.RAM` (open item 7). The cold boot asks "Insert ZRDOS into
+  drive A and press enter", then reads the command processor from drive C:;
+  the warm boot does too ("RAM disk failure - cannot warm boot").
+- Floppies: drives A and B are the WD1772's drives 0 and 1, driven by the
+  BIOS. It never sets the latch's motor bit (bit 4) and relies on the chip's
+  MO output to run the motors (open item 13). It selects a format from the
+  drive type at `DE44` (`4F`, 80 cylinders, for both drives) and the sector
+  size that Read Address returns. An 80-track drive takes only 512-byte
+  sectors: format 4, 2 KB blocks, 256 directory entries, two reserved
+  tracks, CP/M track t on cylinder t / 2, side t % 2, sector IDs 1 to 10 on
+  both sides with a software skew of 2, 5, 8, 1, 4, 7, 10, 3, 6, 9 (the
+  table at `E1D4`). The 40-track formats use IDs 21 to 30 as well. Each DPB
+  is preceded by three bytes: the skew table offset, a flags byte (bit 0:
+  alternate sides) and the record mask. Between Read Address retries the
+  BIOS toggles latch bit 1 (/EJECT in the manual), whose use on a CZPAL
+  card is not known.
+- Sector transfers: the BIOS reads one byte more than the sector and drops
+  the first, and writes one byte from before its buffer first (both builds,
+  a052 and a108). With the WD1772's exact count both loops would wait for
+  ever, so the card must give one extra transfer ahead of the data; the
+  emulator gives a leading byte for `.ds80` images only (open item 15).
+- The command processor (ZCPR3) has only `GET`, `GO`, `JUMP`, `NOTE` and
+  `REN` built in; `ZRDOS.RAM` holds `MCOPY`, `SSFORMAT`, `DISKCOPY`,
+  `FOREIGN`, `SHOW`, `SUB`, `ZXFER` and `COPYALL.SUB`. The ZRDOS system disk
+  with the other ZCPR3 utilities is not in the library.
+
+a052 itself does not boot on V4.5a or V4.7x: its 1989 `MRDRIVERS` or
+`CONFIG.EXEC` crashes `startup` with an address error, so the HOWTO puts the
+ZRDOS files on a disk of their own. ZRDOS was sold, so the images are for
+local use only.
 
 ## The emulator today
 
@@ -351,6 +391,8 @@ itself; the command level's mapping is not used. Each chip has its own
 registers; the selected target, phase and command are the bus's. Neither
 initiator arbitrates against the other, which 1616/OS never needs. The card's
 chip is at ports `20`–`27` only (open item 1), without DMA. There is no Z8530.
+The latch's MAP bit replaces the EPROM with RAM0 at `0000`–`5FFF` (for ZRDOS,
+open item 6), and a Z80 write to `1C`–`1F` sets ZCOMMAND, read at `$FFFFCD`.
 
 The WD1772 and two drives (`src/wd1772.c`) serve the `--fd0` and `--fd1`
 images, and live floppy changes through the control socket work as at the
@@ -362,11 +404,17 @@ step).
   (open item 2). Each track has five sectors in `blockdev`'s order (1, 4,
   2, 5, 3 on side 0; 3, 1, 4, 2, 5 on side 1). A track inside the image is
   always formatted; one past its end has no ID fields.
+- ZRDOS disks: an image whose name ends in `.ds80` holds ZRDOS's 80-track
+  format instead (see "ZRDOS"): ten 512-byte sectors with IDs 1 to 10 on
+  each side, stored in cylinder, side, sector order (819,200 bytes), each
+  transfer with one leading byte (open item 15). `tools/cpmdisk.py` makes,
+  lists, reads and writes them.
 - Drives: the latch's bits 2 and 3 select drive 0 or 1 (bits 0 and 1,
-  /INUSE and /EJECT, select no drive), bit 4 runs the motors and bit 5 picks
-  the side. A drive turns at 300 rpm (200 ms) with a 2 ms index pulse only
-  while a disk is in and the motor bit is on; bytes pass every 32 us.
-  Reading the latch gives /READY (disk in and motor on) and /DISK CHANGE.
+  /INUSE and /EJECT, select no drive), bit 4 or the chip's motor-on output
+  runs the motors (open item 13), and bit 5 picks the side. A drive turns at
+  300 rpm (200 ms) with a 2 ms index pulse only while a disk is in and the
+  motor runs; bytes pass every 32 us. Reading the latch gives /READY (disk
+  in and motor on) and /DISK CHANGE.
 - Chip: restore, seek, step, step in and step out with the four step rates,
   update and verify (an ID with the track register's number within five
   index pulses); read and write sector with DRQ, lost data and record not
@@ -377,7 +425,8 @@ step).
   bit is clear, and drops nine revolutions after the last command. The
   state is worked out at each register access from the Z80's cycle count.
   Not modelled: multiple-sector commands, CRC errors, sector sizes other
-  than 1 KB (so MS-DOS disks cannot be read), and drives 2 and 3.
+  than 1 KB and the `.ds80` layout's 512 bytes (so MS-DOS disks cannot be
+  read), and drives 2 and 3.
 - With no disk the chip sees no index pulses, so a read never ends and the
   firmware's own timeout reports it: "Timed out reading - drive is busy"
   from the V2.2 ROM, "Rotational Failure On Unit 0" from Greyham's. The
@@ -410,6 +459,12 @@ Checked with `tests/run.sh` (test 10) on V4.7x and V4.5a:
   `hddvr.mrd` (b144's own `mrdrivers`) and a two-partition drive, it boots b144
   from `/f0` and lists `/H0` through his `1B` interface; `/h1`, a V4.5 file
   system, is not installed, as his driver intends.
+
+- ZRDOS (a052's loader, sw11's `ZRDOS.RAM`) on the V2.2 ROM with a
+  `.ds80` drive A: it boots to the ZCPR3 prompt, `REN` renames a file put
+  there by `cpmdisk.py`, and `MCOPY` copies `FOREIGN.COM` from C: to A: and
+  verifies it; both files are checked on the host. By hand: `SSFORMAT`
+  formats all 160 tracks of drive A.
 
 The test drives the card from the 1616/OS monitor: `mwb ffffd1 NN` sends a
 command byte, `mwb ffffc1 NN` an argument, and `mdb ffffc1 ffffc1` reads a
@@ -507,11 +562,13 @@ level comes next, build phase 1 and disassemble only where the ROM stalls.
    connector). Only needed for phase 4.
 5. How the card's diagnostic mode (input port bit 3) is entered, and whether
    any test needs it.
-6. What the CZPAL changes for CP/M: presumably MAP (latch bit 7) puts RAM at
-   `0000`–`5FFF` in place of the EPROM. Needs a CZPAL dump or the ZRDOS
-   `Z80.SYS` disassembled.
-7. How ZRDOS and `68K.SYS` talk: the commands used over the card's
-   handshake, and which disks ZRDOS uses.
+6. Resolved by ZRDOS's code ("ZRDOS"): MAP (latch bit 7) puts RAM at
+   `0000`–`5FFF` in place of the EPROM. Which RAM, and what MAP does with
+   BANK low, needs the CZPAL equations; the emulator maps RAM0 at its own
+   address.
+7. Partly resolved: ZRDOS uses the card's floppies as A and B and the 1616's
+   `/RD/ZRDOS.RAM` through `68K.SYS` as C:, and sends with `OUT (1C)`
+   (ZCOMMAND). The commands `68K.SYS` answers have not been listed.
 8. How EIRQ1 drops on a real card when the 68000 does not read SCLRINT, as
    with Minix: whether the V2.0 ROM pulses port `10`, or the main board
    clears the request on acknowledge. The emulator clears it on acknowledge.
@@ -538,3 +595,15 @@ level comes next, build phase 1 and disassemble only where the ROM stalls.
    image reads as formatted (a blank image gives "Invalid block", not a
    drive error), and the sector order is fixed rather than taken from the
    last format.
+13. What runs the drive motors: the manual says latch bit 4 ("motor on and
+   the card's LED"), but ZRDOS never sets it and needs the WD1772's MO
+   output. The emulator runs them on either. Needs the schematic, or the
+   CZPAL, which may route MO.
+14. Whether Microbee DS80 disks number side 1 as ZRDOS's format 4 does (IDs 1
+   to 10, the BIOS's evidence), and so whether Microbee images work as
+   `.ds80` images. Needs a real Microbee disk image.
+15. Where ZRDOS's extra byte per sector transfer comes from ("ZRDOS"). The
+   WD1772 gives exactly 128 << n bytes, which the V2.2 ROM relies on for
+   1 KB sectors. The emulator gives a leading byte for `.ds80` images only,
+   so images hold sectors unshifted; if the real card shifts the data, real
+   disks would differ by one byte. Needs the schematic or a real disk.

@@ -513,3 +513,32 @@ if [ -f "$T/hda4e.hex" ] && [ -f "$A26" ] && [ -f "$B176" ]; then
 else
     echo "skip Greyham's hard disk interface (b144, A26 or B176 not present)"
 fi
+# e) ZRDOS (CP/M on the card, a052's loader with sw11's ZRDOS.RAM as its RAM
+#    drive C:) on the V2.2 ROM: the loader sets the latch's MAP bit for RAM at
+#    0000 and sends with OUT (1C) (ZCOMMAND); drive A is a .ds80 image with
+#    512-byte sectors, the motor run by the WD1772's MO output
+#    (docs/ssdcc-emulation.md, "ZRDOS"). REN renames a file on A (directory
+#    read and write) and MCOPY copies a file from C: to A: and verifies it;
+#    both are checked on the host. --dip 80 gives a 304 KB RAM disk for
+#    ZRDOS.RAM. MCOPY reads the console while it runs, so it comes last.
+A52=$(ls "$SW"/disks/a052-*.raw 2>/dev/null | head -1)
+SW11=$(ls "$SW"/disks/sw11-*.raw 2>/dev/null | head -1)
+if [ -f rom/ssdcromv.22 ] && [ -n "$A52" ] && [ -n "$SW11" ]; then
+    rm -rf "$T/zr" && mkdir "$T/zr"
+    for f in ZRDOS.XREL Z80.SYS 68K.SYS ZSTOP.XREL; do python3 tools/disklib.py get "$A52" "/$f" "$T/zr/$f" >/dev/null; done
+    python3 tools/disklib.py get "$SW11" /zrdos/ZRDOS.RAM "$T/zr/ZRDOS.RAM" >/dev/null
+    rm -f "$T/zl.raw" "$T/za.ds80" && python3 tools/disklib.py mkfs "$T/zl.raw" "$T/zr" --load 68K.SYS=3C00 >/dev/null
+    python3 tools/cpmdisk.py get "$T/zr/ZRDOS.RAM" SUB.COM "$T/zsub" && python3 tools/cpmdisk.py get "$T/zr/ZRDOS.RAM" FOREIGN.COM "$T/zfor"
+    python3 tools/cpmdisk.py new "$T/za.ds80" && python3 tools/cpmdisk.py put "$T/za.ds80" "$T/zsub" X.COM
+    timeout 200 $EMU --headless --dip 80 --ssdcc-rom rom/ssdcromv.22 --fd0 "$T/za.ds80" --fd1 "$T/zl.raw" --seconds 90 \
+        --keys-at 25 --keys 'cd /f1\ncopy ZRDOS.RAM /rd\noption 6 100\nzrdos\n\nc:\nren a:y.com=a:x.com\nmcopy a:=c:foreign.com\n' \
+        >/dev/null 2>"$T/zr.log"
+    rm -f "$T/zy" "$T/zf"
+    python3 tools/cpmdisk.py get "$T/za.ds80" Y.COM "$T/zy" 2>/dev/null && cmp -s "$T/zy" "$T/zsub" ||
+        { echo "FAIL ZRDOS: REN on drive A (Y.COM missing or wrong)"; exit 1; }
+    python3 tools/cpmdisk.py get "$T/za.ds80" FOREIGN.COM "$T/zf" 2>/dev/null && cmp -s "$T/zf" "$T/zfor" ||
+        { echo "FAIL ZRDOS: MCOPY from C: to A: (FOREIGN.COM missing or wrong)"; exit 1; }
+    echo "ok   ZRDOS (a052, sw11's ZRDOS.RAM, ssdcromv.22): boots, REN and MCOPY on a .ds80 drive A ($(sed -n 's/^wd1772: //p' "$T/zr.log"))"
+else
+    echo "skip ZRDOS (rom/ssdcromv.22, a052 or sw11 not present)"
+fi

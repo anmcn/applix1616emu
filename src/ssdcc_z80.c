@@ -11,7 +11,8 @@
  * (U1) while the latch's BANK bit is low and RAM1 (U2) while it is high, and
  * 6000-7FFF is always RAM0's top 8 KB. --ssdcc-ram 64 (the default) fits a
  * 32 KB 62256 in U1 and in U2, 32 in U1 only, and 8 the kit's 8 KB 6264 in
- * U1, which repeats through 8000-FFFF.
+ * U1, which repeats through 8000-FFFF. The latch's MAP bit puts RAM0 over the
+ * EPROM at 0000-5FFF, for ZRDOS (rom_at below).
  *
  * Wait states: the manual says all I/O and ROM reads get one, which makes
  * Greyham's drive speed loop 63 T-states and the drive "Too Fast". His
@@ -26,7 +27,9 @@
  *             7-2, then /DISK CHANGE (bit 1) and /READY (bit 0)
  *   10 ZINTS  write: EIRQ1 to the 68000 (bit 0 low raises, high drops it);
  *             read (ZCLRINT): clear the Z80's interrupt from the 68000
- *   18 SDATA  read: byte from the 68000; write: byte to the 68000
+ *   18 SDATA  read: byte from the 68000; write: byte to the 68000; a write
+ *             to 1C-1F (A2 high) also sets ZCOMMAND, which the 68000 reads
+ *             at FFFFCD (ZRDOS sends with OUT (1C))
  *   20-27 NCR5380 registers, 28-3F its DMA data (DACK); 40-5F WD1772;
  *   60-7F Z8530; 80-FF nothing
  *
@@ -54,13 +57,23 @@ static u32 ram0_size = 0x8000, ram1_size = 0x8000; /* U1 8 or 32 KB; U2 none or 
 static u8 latch;           /* drive select latch, as last written */
 static u8 to_z80, to_68k;  /* the two handshake latches */
 static bool to_z80_full, to_68k_full, cmdflag;
+static bool zcmdflag;       /* ZCOMMAND: the Z80's A2 when it last wrote SDATA (1C, not 18) */
 static bool eirq;          /* EIRQ1 towards the 68000 */
 static u64 z80_base;       /* Z80 cycles before the last reset */
 static u64 port_log[256];  /* --log-io: accesses per port, for the report */
 
 #define BANK 0x40
+#define MAP 0x80
 
-/* The RAM byte behind a Z80 address from 6000 up, or NULL. A chip sees
+/* The EPROM is at 0000-5FFF unless the latch's MAP bit is set. MAP is the
+ * CZPAL's change for ZRDOS (CP/M), which needs RAM from 0000: Z80.SYS sets
+ * MAP and BANK together while it runs at 60xx, and 68K.SYS later jumps
+ * through the warm boot vector at 0001. So MAP is taken to put RAM0 at its
+ * own address over the EPROM, giving 64 KB of RAM with RAM1 at 8000-FFFF
+ * (docs/ssdcc-emulation.md, open item 6; the CZPAL equations are lost). */
+static bool rom_at(uint16_t a) { return a < ROMSZ && !(latch & MAP); }
+
+/* The RAM byte behind a Z80 address that is not EPROM, or NULL. A chip sees
  * A14-A0 (32 KB) or A12-A0 (8 KB, so it repeats); 6000-7FFF is RAM0 at its
  * own address, the same bytes as E000-FFFF. */
 static u8 *ram_at(uint16_t a)
@@ -72,7 +85,7 @@ static u8 *ram_at(uint16_t a)
 static uint8_t mem_read(void *u, uint16_t a)
 {
     (void)u;
-    if (a < ROMSZ) return rom[a];
+    if (rom_at(a)) return rom[a];
     u8 *p = ram_at(a);
     return p ? *p : 0xFF;
 }
@@ -80,7 +93,7 @@ static uint8_t mem_read(void *u, uint16_t a)
 static void mem_write(void *u, uint16_t a, uint8_t v)
 {
     (void)u;
-    if (a < ROMSZ) return;
+    if (rom_at(a)) return;
     u8 *p = ram_at(a);
     if (p) *p = v;
 }
@@ -124,7 +137,7 @@ static void port_out(z80 *z, uint8_t p, uint8_t v)
     case 0: break;
     case 1: latch = v; wd_latch(v, zclock()); break;
     case 2: eirq = !(v & 1); break;
-    case 3: to_68k = v; to_68k_full = true; break;
+    case 3: to_68k = v; to_68k_full = true; zcmdflag = (p & 4) != 0; break;
     }
 }
 
@@ -182,7 +195,7 @@ static void z80_reset(void)
     cpu.port_in = port_in;
     cpu.port_out = port_out;
     latch = 0;
-    to_z80_full = to_68k_full = cmdflag = eirq = false;
+    to_z80_full = to_68k_full = cmdflag = zcmdflag = eirq = false;
     wd_reset();
     ncr_card_reset();
 }
@@ -208,7 +221,7 @@ void ssdcc_z80_advance(void)
     while (z80_base + cpu.cyc < target) {
         /* One wait state on each opcode fetch (M1) from the EPROM: two for a
          * prefixed instruction. See the header for why not on every ROM read. */
-        if (!cpu.halted && cpu.pc < ROMSZ) {
+        if (!cpu.halted && rom_at(cpu.pc)) {
             u8 op = rom[cpu.pc];
             cpu.cyc += 1 + (op == 0xCB || op == 0xDD || op == 0xED || op == 0xFD);
         }
@@ -225,6 +238,7 @@ u8 ssdcc_z80_read(u32 a)
     case 0x03: eirq = false; return 0xFF; /* SCLRINT */
     case 0x09: return to_68k_full ? 0x80 : 0x00;
     case 0x0B: return to_z80_full ? 0x00 : 0x80;
+    case 0x0D: return zcmdflag ? 0x80 : 0x00; /* ZCOMMAND (Z80.SYS sends with OUT (1C)) */
     default: return 0x00;
     }
 }
