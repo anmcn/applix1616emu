@@ -553,10 +553,11 @@ fi
 # 11. LEDs (docs/emulator-design.md, "LEDs"): the control socket's "leds" reads
 #     the states without a window. LED1 follows bit 3 of the multiplexer latch,
 #     active low (written from the monitor); a block command at the command
-#     level lights the card's LED and the drive's.
+#     level lights the card's LED and the drive's; a hard disk copy lights HD.
 if [ -n "$A01" ]; then
-    cp "$A01" "$T/led.raw" && chmod 644 "$T/led.raw"
-    timeout 100 $EMU --headless --fd0 "$T/led.raw" --control "$T/led.ctl" --seconds 100000 2>/dev/null &
+    cp "$A01" "$T/led.raw" && cp "$A01" "$T/led2.raw" && chmod 644 "$T/led.raw" "$T/led2.raw"
+    timeout 100 $EMU --headless --fd0 "$T/led.raw" --scsi 0="parts:$T/led2.raw" --control "$T/led.ctl" \
+        --seconds 100000 2>/dev/null &
     EPID=$!
     for _ in $(seq 50); do [ -S "$T/led.ctl" ] && break; sleep 0.1; done
     C="tools/emu1616ctl -s $T/led.ctl"
@@ -572,10 +573,13 @@ if [ -n "$A01" ]; then
     before=$(led f0 | cut -d' ' -f2)
     $C type 'dir /f0\n' >/dev/null; sleep 4
     [ "$(led f0 | cut -d' ' -f2)" -gt "$before" ] && [ "$(led ssdcc | cut -d' ' -f2)" -gt 0 ] || rc=5
+    before=$(led hd | cut -d' ' -f2)
+    $C type 'copy /h0/sys/bootv3 /rd/hd\n' >/dev/null; sleep 4
+    [ "$(led hd | cut -d' ' -f2)" -gt "$before" ] || rc=6
     kill $EPID 2>/dev/null || true
     wait $EPID 2>/dev/null || true
     [ "$rc" -eq 0 ] || { echo "FAIL LEDs: control socket leds (step $rc)"; exit 1; }
-    echo "ok   LEDs: power on, LED1 follows the multiplexer latch, a block command lights the card and F0"
+    echo "ok   LEDs: power on, LED1 follows the multiplexer latch, a block command lights the card and F0, a hard disk read lights HD"
 else
     echo "skip LEDs (A01 not present)"
 fi

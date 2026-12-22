@@ -353,13 +353,14 @@ static int check_unit(int n, u32 block)
     return E_OK;
 }
 
-/* The command level has no latch: the card's LED and a floppy's own LED are
+/* The command level has no latch: the card's LED and a drive's own LED are
  * lit for a nominal 25 ms for each block command. */
 static void block_leds(int n)
 {
     u64 t = emu_now(), len = g_cpu_hz / 40;
     led_pulse(LED_CARD, t, len);
     if (n < 2) led_pulse(LED_F0 + n, t, len);
+    else led_pulse(LED_HD, t, len);
 }
 
 static void do_read(int n, u32 block)

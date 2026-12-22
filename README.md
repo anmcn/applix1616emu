@@ -15,7 +15,8 @@ It is written in C, uses the [Musashi](https://github.com/kstenerud/Musashi)
   reprogramming (used by MGR and SSEG), and MGR's 1-bit mode through the MGR PAL
   board option. A CRT look adds scan lines and beam blur (`--crt-blur
   off|sharp|soft`; sharp by default in the window). `--leds` adds a band of
-  LEDs above the picture: power, the 1616's LED1, and the SSDCC's and drives'.
+  LEDs above the picture: power, the 1616's LED1, the SSDCC's and the drives',
+  and a SCSI drive's activity light.
 - XT keyboard, sound (live, or recorded to a WAV file), and both SCC serial
   channels (stdio, pty, TCP, file, a host serial port for a terminal or
   modem, or a Mouse Systems or Microsoft serial mouse).

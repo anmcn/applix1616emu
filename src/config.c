@@ -74,10 +74,10 @@ static const cfg_setting tab[] = {
      "dumps (default sharp in the window, off when headless;\n"
      "Ctrl+Shift+F12 cycles sharp, soft, off in the window)"},
     {"leds", CFG_BOOL, CFG_DISPLAY, 0, F(leds), NULL, 0, 0, "--leds",
-     "a band of LEDs above the picture: power, the 1616's LED1, and with\n"
-     "the SSDCC its LED and the two drives' (red squares), and a gear\n"
-     "button that opens the settings panel; the control socket's\n"
-     "\"leds\" works without a window"},
+     "a band of LEDs above the picture: power, the 1616's LED1, with the\n"
+     "SSDCC its LED and the two drives', and a SCSI drive's activity light\n"
+     "(red squares), and a gear button that opens the settings panel; the\n"
+     "control socket's \"leds\" works without a window"},
     {"mgr-pal", CFG_BOOL, CFG_MACHINE, 0, F(mgr_pal), NULL, 0, 0, "--no-mgr-pal",
      "board without the MGR PAL: CRTC MA13 does not select MGR's\n"
      "1-bit mode (needed for SSEG's EGA mode, which sets MA13)"},

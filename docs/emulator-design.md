@@ -311,8 +311,11 @@ labels). The LEDs are the machine's own:
 
 - **PWR**: the 1616's LED2, always on.
 - **LED1**: the 1616's test indicator, bit 3 of the analogue multiplexer latch
-  (U18, `$600181`), active low (`LEDBIT` in `ksrc/include/hwdefs.h`). System
-  call 75 sets it and the start-up self-tests flash it. It is lit while the
+  (U18, `$600181`), active low (`LEDBIT` in `ksrc/include/hwdefs.h`). In normal
+  running the kernel lights it for every RAM disk block read and write
+  (`rddriver.c`), so it is the RAM disk's activity light, and it flashes while
+  a cassette is read (`casio2.c`). Programs set it with system call 75, and the
+  self-tests that the DIP switches select flash it. It is lit while the
   latch is cleared at reset, until the OS writes it.
 - **SSDCC**: the card's LED, bit 4 of its drive select latch, which is also
   motor on (card manual, section 2). Greyham's firmware flashes it in its
@@ -329,8 +332,15 @@ drawn only when the panel is available (not with `--no-panel` or `make
 PANEL=none`). While the mouse is captured the pointer is not on the window, so
 use Ctrl+Shift+F10 first, or Ctrl+Shift+F9, which opens the panel directly.
 
+- **HD**: a SCSI drive's own LED, lit while a target holds `BSY` on the bus
+  that the memory board's 5380 and the SSDCC's share (`ncr5380.c`). Nothing
+  in the 1616 drives it: it stands for the drive's front-panel activity
+  light, which is on in the real machine whenever the drive is busy. Shown
+  when a drive is attached.
+
 At the command level the card has no latch. There the card's LED and the
-floppy unit's LED are lit for a nominal 25 ms for each block command.
+unit's LED (a floppy's, or HD for a hard disk) are lit for a nominal 25 ms for
+each block command.
 
 Each LED counts the cycles it was on since the last frame, so a flash shorter
 than a frame is a dimmer light, and a light seen in a frame stays for two more

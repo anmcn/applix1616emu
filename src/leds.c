@@ -2,8 +2,11 @@
  *
  *   POWER   the 1616's LED2, always on.
  *   LED1    the 1616's "test indicator": bit 3 of the analogue multiplexer
- *           latch (U18, $600181), active low (ksrc hwdefs.h LEDBIT). The OS
- *           drives it with system call 75; the start-up self-tests flash it.
+ *           latch (U18, $600181), active low (ksrc hwdefs.h LEDBIT). The
+ *           kernel lights it around every RAM disk block copy (rddriver.c),
+ *           so it is the RAM disk's activity light, and while it reads a
+ *           cassette (casio2.c); programs set it with system call 75; the
+ *           self-tests that the DIP switches select flash it.
  *   SSDCC   the card's LED: bit 4 of its drive select latch, which is also
  *           motor on. Greyham's firmware flashes it in its crash loop. At the
  *           command level, which has no latch, it is lit while a block
@@ -13,6 +16,11 @@
  *           follow drive select, latch bits 2 and 3 (an inference from
  *           Greysoft's remark that a drive left selected keeps its LED on).
  *           At the command level, lit while a block command runs on that unit.
+ *   HD      a SCSI drive's own LED, lit while a target holds BSY on the bus
+ *           the memory board and the card share (ncr5380.c); at the command
+ *           level, for a block command on a hard disk. Shown when a drive is
+ *           attached. Nothing in the 1616 drives a drive's LED; it is the
+ *           drive's own activity light.
  *
  * Each LED keeps the time it has been on since the last time it was sampled,
  * in 68000 cycles, so a flash faster than a frame shows as a dimmer light. A
@@ -24,7 +32,7 @@
 #include <math.h>
 #include <string.h>
 
-static const char *const names[NLEDS] = {"power", "led1", "ssdcc", "f0", "f1"};
+static const char *const names[NLEDS] = {"power", "led1", "ssdcc", "f0", "f1", "hd"};
 
 static struct led {
     bool on;
@@ -79,6 +87,7 @@ void led_reset(u64 now)
 
 bool led_fitted(int led)
 {
+    if (led == LED_HD) return ncr_any_drive();
     return led < LED_CARD || ssdcc_present();
 }
 

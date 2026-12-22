@@ -123,9 +123,13 @@ static enum { X_NONE, X_READ, X_WRITE, X_DISCARD } xfer;
 static u8 status_byte;
 static u64 dma_bytes, bas_polls; /* --log-io: shows whether the wait state path ran */
 
+/* The drive's own LED follows the target's BSY. */
+static void hd_led(void) { led_set(LED_HD, cur >= 0, emu_now()); }
+
 static void bus_free(void)
 {
     cur = -1;
+    hd_led();
     selecting = req = ack_pending = false;
     phase = PH_DATAOUT;
     xfer = X_NONE;
@@ -406,6 +410,7 @@ static void write_icr(u8 v)
             if (!(odr & (1u << id)) || !tg[id].nvol) continue;
             if (id == 6 && bits > 1) continue; /* the 1616's own ID */
             cur = id;
+            hd_led();
             selecting = true;
             req = false;
             if (g_log_io) emu_log("SCSI %d: selected", id);
@@ -603,6 +608,13 @@ static void drop(struct target *t)
 }
 
 /* spec: a whole-drive image, or "parts:A,B,..." volume files, partitions 0, 1, ... */
+bool ncr_any_drive(void)
+{
+    for (int id = 0; id < NIDS; id++)
+        if (tg[id].nvol) return true;
+    return false;
+}
+
 bool ncr_attach(int id, const char *spec)
 {
     if (id < 0 || id >= NIDS) { fprintf(stderr, "--scsi: ID %d out of range (0-7)\n", id); return false; }
