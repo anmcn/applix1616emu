@@ -82,7 +82,7 @@ Peripheral details:
 | `scc8530.c` | Z8530 | Both channels; channel to host via pty, TCP or stdio. Interrupt vector simulated by the OS, so no vector register is needed |
 | `crtc6845.c` | 6845 | Registers 0 to 13; line length from R0 and frame length from R4, R5 and R9, so the vsync interrupt follows reprogrammed timing (about 50 Hz for the OS, 47 Hz for MGR's 960 x 512) |
 | `video.c` | Frame buffer to window | 320 and 640 modes and MGR's 1-bit mode, geometry and start address from the CRTC; border colour; page base from the video latch. See "Video modes and CRTC" |
-| `crt.c` | Monitor look (optional) | `--crt`: scan lines and beam blur, see "CRT look" |
+| `crt.c` | Monitor look | `--crt-blur`: scan lines and beam blur, see "CRT look" |
 | `mouse.c` | Serial mouse | Mouse Systems or Microsoft packets on an SCC channel, see "Serial mouse" |
 | `kbd.c` | XT keyboard | SDL key to XT scan code; delivered through the VIA shift register |
 | `ncr5380.c` | NCR5380 and SCSI disks | Registers at `FFDE00`, the wait state and EOP windows at `+$100` and `+$180`, initiator only; whole-drive images of 512-byte sectors. See "Memory board SCSI" |
@@ -207,17 +207,18 @@ checked; the bytes arrive at the SCC's fixed character time (`--baud`).
 
 ### CRT look
 
-`--crt` (or Ctrl+Shift+F12 in the window, which cycles off, soft, sharp)
-draws the display as a 15 kHz
-monitor shows it, in `src/crt.c`. Each scan line is a horizontal beam with a
-Gaussian profile whose width grows with brightness (sigma 0.16 of the line
-spacing at black, 0.28 at full brightness), so the gaps between lines show in
-dark and mid tones and close up in bright ones. Each line keeps its energy
-whatever its width. Along the line the beam blurs neighbouring pixels (sigma
-0.75 of an output column), which softens 640-mode pixels more than 320-mode
-ones, as on a real tube. The sums are done in linear light (gamma 2.2) and
-converted back. The border is part of the picture, so it gets scan lines
-too.
+`--crt-blur off|sharp|soft` chooses whether and how `src/crt.c` draws the
+display as a 15 kHz monitor shows it. In a window the default is sharp, and
+Ctrl+Shift+F12 cycles sharp, soft, off. Headless runs default to off, so their
+screen dumps are the exact frame. The soft level is described first. Each scan
+line is a horizontal beam with a Gaussian profile whose width grows with
+brightness (sigma 0.16 of the line spacing at black, 0.28 at full brightness),
+so the gaps between lines show in dark and mid tones and close up in bright
+ones. Each line keeps its energy whatever its width. Along the line the beam
+blurs neighbouring pixels (sigma 0.75 of an output column), which softens
+640-mode pixels more than 320-mode ones, as on a real tube. The sums are done in
+linear light (gamma 2.2) and converted back. The border is part of the picture,
+so it gets scan lines too.
 
 The result is always 1280 x 960 (4:3) and is scaled to the window with linear
 filtering. A changed frame takes about 6 ms for a typical 640 x 200 screen
@@ -228,13 +229,14 @@ fits in a frame time. The beam has a fixed size on the screen, so in units
 of scan lines it widens with the line count: 512-line modes merge their
 lines instead of showing gaps, as on a real tube.
 
-There are two blur levels. Soft (the default) is as above. Sharp
-(`--crt-blur sharp`) blurs along the line with sigma 0.4 instead of 0.75
+There are two blur levels. Soft (`--crt-blur soft`) is as above. Sharp
+(the default) blurs along the line with sigma 0.4 instead of 0.75
 output columns and keeps only 40% of the spot's growth with the line count,
 so MGR's one-pixel detail and dither patterns survive; in the 200-line modes
-the scan lines are unchanged. With `--crt`,
-`--dump-fb`, `--dump-fb-at` and F12 write the simulated 1280 x 960 picture;
-without it they write the exact frame, which is what the tests compare.
+the scan lines are unchanged. With the CRT look on, `--dump-fb`,
+`--dump-fb-at` and F12 write the simulated 1280 x 960 picture; with it off
+(`--crt-blur off`, or a headless run without `--crt-blur`) they write the
+exact frame, which is what the tests compare.
 
 Not modelled: curvature, a shadow mask or aperture grille, phosphor
 persistence and glow. The tuning was judged by eye, not against a real 1616
@@ -508,8 +510,8 @@ Built and tested (`make test`):
 - Phase 2: SDL window (4:3, border colour from the video latch), XT keyboard
   through the VIA shift register, F11 warm reset (the reset button),
   Ctrl+Shift+F11 power cycle (level 0 start), F12 screenshot. `--headless`
-  runs without a window. `--crt` adds scan lines and beam blur, at two levels
-  (`--crt-blur soft|sharp`; Ctrl+Shift+F12 cycles off, soft, sharp).
+  runs without a window. `--crt-blur` sets the scan lines and beam blur: off,
+  sharp (the window default) or soft; Ctrl+Shift+F12 cycles them.
 - Phase 3: expansion RAM (`--ram-exp`), and the memory board's NCR5380 with
   whole-drive SCSI images (`--scsi ID=IMG`). The `scsidvr` driver from the
   memory board support disks installs `/s0` and `/s1` from a two-partition
@@ -628,8 +630,8 @@ Next: check the SCSI model against an image of a real drive (open item
    and a Z8530 for its serial ports. The card hardware, the firmware images
    available (Applix V1.4 and V2.2, Greyham's A.4e) and a phased plan are in
    `docs/ssdcc-emulation.md`, estimated there at 40 to 70 credits.
-7. **CRT look.** The `--crt` beam widths and blur were set by eye. Photos of
-   a 1616 on its usual monitor would show whether the scan lines should be
+7. **CRT look.** The `--crt-blur` beam widths and blur were set by eye. Photos
+   of a 1616 on its usual monitor would show whether the scan lines should be
    stronger or weaker, and whether the colours were RGB-sharp or softer.
 8. **MGR PAL.** The U3 PAL is not dumped. Whether it uses more than MA13 to
    select the 1-bit mode (which would let SSEG's EGA mode run on the same board)

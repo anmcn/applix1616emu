@@ -1,4 +1,4 @@
-/* Optional CRT look for the display (--crt).
+/* CRT look for the display (--crt-blur sharp or soft; sharp in the window by default).
  *
  * The frame, with a border around it in the border colour, is drawn as a
  * monitor would show it: each scan line is a horizontal beam with a Gaussian

@@ -19,7 +19,8 @@ and settings. How the emulator models the hardware is in
   window). The boot screen shows it ("64K video memory").
 - A mouse needs `--serial-a mouse` (or `mouse:ms`, or `--serial-b`). Click
   in the window to capture the host mouse; Ctrl+Shift+F10 releases it.
-- `--crt-blur sharp` (or Ctrl+Shift+F12) suits MGR's high resolution modes.
+- The default CRT look in the window, `--crt-blur sharp`, suits MGR's high
+  resolution modes; `--crt-blur off` shows the exact pixels.
 
 ## Memory board SCSI disks (/s0 to /s3)
 

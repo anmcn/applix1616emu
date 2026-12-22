@@ -215,9 +215,9 @@ static void usage(const char *a0)
             "  --baud N                    serial character rate (0 = very fast)\n"
             "  --cycles N | --seconds S    stop after N CPU cycles / S emulated seconds\n"
             "  --headless                  no window (default: SDL window, paced to real time)\n"
-            "  --crt                       CRT look: scan lines and beam blur (window and screen dumps;\n"
-            "                              Ctrl+Shift+F12 cycles off, soft, sharp in the window)\n"
-            "  --crt-blur soft|sharp       CRT blur level (implies --crt; soft is the default)\n"
+            "  --crt-blur off|sharp|soft   CRT look: scan lines and beam blur, in the window and screen\n"
+            "                              dumps (default sharp in the window, off when headless;\n"
+            "                              Ctrl+Shift+F12 cycles sharp, soft, off in the window)\n"
             "  --no-mgr-pal                board without the MGR PAL: CRTC MA13 does not select MGR's\n"
             "                              1-bit mode (needed for SSEG's EGA mode, which sets MA13)\n"
             "  --wav FILE                  write the sound output to a WAV file (mono, 48 kHz)\n"
@@ -247,6 +247,7 @@ int main(int argc, char **argv)
     int expmb = 4; /* the memory board fully fitted */
     u64 limit = 0;
     bool realtime = false, headless = false, gui = false, mute = false;
+    int crt_mode = -1; /* --crt-blur: 0 off, 1 sharp, 2 soft; -1 not given */
     int ep_fix = -1; /* -1 = default: on for the 68010 */
     const char *disk[4] = {NULL, NULL, NULL, NULL}; /* SSDCC units */
     const char *scsi[8] = {NULL}; /* memory board SCSI IDs */
@@ -319,13 +320,12 @@ int main(int argc, char **argv)
         else if (OPT("--seconds")) limit = (u64)(atof(n) * CPU_HZ);
         else if (!strcmp(a, "--realtime")) realtime = true;
         else if (!strcmp(a, "--headless")) headless = true;
-        else if (!strcmp(a, "--crt")) g_crt = true;
         else if (!strcmp(a, "--no-mgr-pal")) g_mgr_pal = false;
         else if (OPT("--crt-blur")) {
-            if (!strcmp(n, "soft")) g_crt_blur = 0;
-            else if (!strcmp(n, "sharp")) g_crt_blur = 1;
-            else { fprintf(stderr, "--crt-blur: soft or sharp\n"); return 2; }
-            g_crt = true;
+            if (!strcmp(n, "off")) crt_mode = 0;
+            else if (!strcmp(n, "sharp")) crt_mode = 1;
+            else if (!strcmp(n, "soft")) crt_mode = 2;
+            else { fprintf(stderr, "--crt-blur: off, sharp or soft\n"); return 2; }
         }
         else if (!strcmp(a, "--no-audio")) mute = true;
         else if (!strcmp(a, "--enterproc-fix")) ep_fix = 1;
@@ -415,6 +415,11 @@ int main(int argc, char **argv)
     scc_attach(0, bb);
     fprintf(stderr, "serial A: %s, serial B: %s\n", serial_describe(ba), serial_describe(bb));
 
+    /* The CRT look defaults to sharp in a window; screen dumps from headless
+     * runs stay the exact frame unless --crt-blur asks for it. */
+    if (crt_mode < 0) crt_mode = headless ? 0 : 1;
+    g_crt = crt_mode != 0;
+    g_crt_blur = crt_mode == 1 ? 1 : 0;
     if (!headless) { gui = gui_init(); if (gui) realtime = true; }
     if (!audio_init(gui && !mute, wavpath)) return 1;
     signal(SIGINT, on_signal);

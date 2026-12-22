@@ -13,7 +13,8 @@ It is written in C, uses the [Musashi](https://github.com/kstenerud/Musashi)
 - 68000 at 7.5 MHz or 68010 at 15 MHz, with up to 4 MB of expansion RAM.
 - Video: the 320 and 640 pixel modes with the palette and border colour, CRTC
   reprogramming (used by MGR and SSEG), and MGR's 1-bit mode through the MGR PAL
-  board option. An optional CRT look adds scan lines and beam blur.
+  board option. A CRT look adds scan lines and beam blur (`--crt-blur
+  off|sharp|soft`; sharp by default in the window).
 - XT keyboard, sound (live, or recorded to a WAV file), and both SCC serial
   channels (stdio, pty, TCP, file, or a Mouse Systems or Microsoft serial
   mouse).
@@ -75,7 +76,7 @@ Keys in the window:
 | F11 | Reset button (warm reset) |
 | Ctrl+Shift+F11 | Power cycle (level 0 start) |
 | F12 | Screenshot |
-| Ctrl+Shift+F12 | CRT look: off, soft, sharp |
+| Ctrl+Shift+F12 | CRT look: sharp, soft, off |
 | Ctrl+Shift+F10 | Release the captured mouse |
 
 ## Documentation

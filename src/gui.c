@@ -120,10 +120,10 @@ static void key_event(const SDL_KeyboardEvent *k)
         }
         if (k->keysym.scancode == SDL_SCANCODE_F12) {
             if ((k->keysym.mod & KMOD_CTRL) && (k->keysym.mod & KMOD_SHIFT)) {
-                /* cycle the CRT look: off, soft, sharp, off */
+                /* cycle the CRT look: sharp, soft, off, sharp */
                 if (crt_tex && crt_px) {
-                    if (!g_crt) g_crt = true, g_crt_blur = 0;
-                    else if (g_crt_blur == 0) g_crt_blur = 1;
+                    if (!g_crt) g_crt = true, g_crt_blur = 1;
+                    else if (g_crt_blur == 1) g_crt_blur = 0;
                     else g_crt = false;
                 }
                 crt_shown = false;
