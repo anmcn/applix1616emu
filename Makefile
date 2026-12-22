@@ -18,7 +18,7 @@ CFLAGS  ?= -O2 -g
 CFLAGS  += -Wall -Wextra -std=gnu11 $(SDL_CFLAGS) -I$(MUS) -Isrc
 MUSCFLAGS := -O2 -g -w -I$(MUS) -include src/musashi_hooks.h $(MUSFLAGS)
 
-SRCS := main bus via6522 scc8530 crtc6845 video serial gui audio ssdcc ncr5380 control crt mouse smartwatch
+SRCS := main bus via6522 scc8530 crtc6845 video serial gui audio ssdcc ncr5380 control crt mouse smartwatch config live
 OBJS := $(SRCS:%=$(BUILD)/%.o)
 MUSOBJS := $(BUILD)/m68kcpu.o $(BUILD)/m68kops.o $(BUILD)/m68kdasm.o $(BUILD)/softfloat.o
 
@@ -45,7 +45,7 @@ $(BUILD)/romdata.c: $(BUILD)/bin2c $(BUILTIN_ROM)
 $(BUILD)/romdata.o: $(BUILD)/romdata.c
 	$(CC) -c -o $@ $<
 
-$(BUILD)/%.o: src/%.c src/emu.h Makefile | $(BUILD)
+$(BUILD)/%.o: src/%.c src/emu.h src/config.h Makefile | $(BUILD)
 	$(CC) $(CFLAGS) $(MUSFLAGS) -c -o $@ $<
 
 $(BUILD)/m68kmake: $(MUS)/m68kmake.c | $(BUILD)

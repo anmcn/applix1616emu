@@ -73,6 +73,36 @@ timeout 120 $EMU --headless --cpu 68010 --seconds 14 --keys-at 8 --keys 'help\n'
 check_screen help10 "$T/help10.ppm" 72 68010
 echo "ok   15 MHz 68010 boot (CPU and speed detected)"
 
+# 1f. Settings (docs/emulator-design.md, "Configuration"): a config file boots
+# the same machine as the options, a saved file reads back unchanged, and the
+# control socket reads, changes and saves the running machine's settings.
+mkdir -p "$T/cfg"
+printf '# 1b from a file\ncpu = 68010\nheadless = on\n' > "$T/cfg/m10.conf"
+timeout 120 $EMU --config "$T/cfg/m10.conf" --seconds 14 --keys-at 8 --keys 'help\n' --dump-fb "$T/cfg10.ppm" \
+    2>/dev/null
+cmp -s "$T/help10.ppm" "$T/cfg10.ppm" || { echo "FAIL settings: config file boot differs from the options"; exit 1; }
+: > "$T/cfg/a.img"
+$EMU --cpu 68010 --fd0 "$T/cfg/a.img" --crt-blur soft --no-audio --scsi 3=x.img --serial-b tty:/dev/null,local \
+    --save-config "$T/cfg/s1.conf" 2>/dev/null
+$EMU --config "$T/cfg/s1.conf" --save-config "$T/cfg/s2.conf" 2>/dev/null
+[ "$(tail -n +2 "$T/cfg/s1.conf")" = "$(tail -n +2 "$T/cfg/s2.conf")" ] ||
+    { echo "FAIL settings: saved file does not read back the same"; exit 1; }
+grep -qx "scsi3 = $(pwd)/x.img" "$T/cfg/s1.conf" || { echo "FAIL settings: relative path not saved absolute"; exit 1; }
+! $EMU --ram-exp 7 2>/dev/null || { echo "FAIL settings: out-of-range value accepted"; exit 1; }
+timeout 60 $EMU --headless --control "$T/cfg/ctl" --seconds 100000 2>/dev/null &
+EPID=$!
+for _ in $(seq 50); do [ -S "$T/cfg/ctl" ] && break; sleep 0.1; done
+C="tools/emu1616ctl -s $T/cfg/ctl"
+rc=0
+{ $C set crt-blur soft >/dev/null && [ "$($C get crt-blur)" = "crt-blur = soft" ] &&
+  ! $C set ram-exp 2 2>/dev/null && ! $C set crt-blur auto 2>/dev/null &&
+  $C serial b unplug >/dev/null && $C save "$T/cfg/live.conf" >/dev/null &&
+  grep -qx 'crt-blur = soft' "$T/cfg/live.conf" && grep -qx 'serial-b = unplugged' "$T/cfg/live.conf"; } || rc=1
+kill $EPID 2>/dev/null || true
+wait $EPID 2>/dev/null || true
+[ "$rc" -eq 0 ] || { echo "FAIL settings: control socket get, set or save"; exit 1; }
+echo "ok   settings: config file boot, save round trip, live get, set and save"
+
 # 1c. Sound: the start-up beep reaches the audio output with the right pitch.
 for spec in 68000:1378 68010:2756; do
     cpu=${spec%:*}; hz=${spec#*:}

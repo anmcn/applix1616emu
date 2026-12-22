@@ -13,6 +13,11 @@ usage: emu1616ctl [-s SOCKET] COMMAND [ARGS...]
   serial a|b SPEC|unplug    plug another device into serial A or B (any
                             --serial-a SPEC), or pull the cable: no data,
                             DCD and CTS off
+  get [KEY]                 the running machine's settings, as key = value
+  set KEY VALUE             change a live setting: fd0, fd1, hd0, hd1 (an
+                            image or "empty"), serial-a, serial-b, crt-blur
+  save PATH                 write the settings as a config file for
+                            emu1616 --config PATH
   help
 
 SOCKET is the emulator's --control PATH; it defaults to $EMU1616_CONTROL.
@@ -36,10 +41,15 @@ def main(argv):
     if not sock:
         print("emu1616ctl: no socket (use -s PATH or set EMU1616_CONTROL)", file=sys.stderr)
         return 2
-    if args[0] == "insert" and len(args) >= 3:
-        # The emulator may run in another directory: send an absolute path.
+    disks = ("fd0", "fd1", "hd0", "hd1")
+    # The emulator may run in another directory: send absolute paths.
+    if (args[0] == "insert" or (args[0] == "set" and len(args) >= 2 and args[1] in disks)) \
+            and len(args) >= 3 and " ".join(args[2:]) != "empty":
         args = args[:2] + [os.path.abspath(" ".join(args[2:]))]
-    if args[0] == "serial" and len(args) >= 3:
+    if args[0] == "save" and len(args) >= 2:
+        args = args[:1] + [os.path.abspath(" ".join(args[1:]))]
+    if (args[0] == "serial" or (args[0] == "set" and len(args) >= 2 and args[1].startswith("serial-"))) \
+            and len(args) >= 3:
         spec = " ".join(args[2:])
         for kind in ("tty:", "file:"):
             if spec.startswith(kind):

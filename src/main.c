@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "config.h"
 #include "emu.h"
 #include "m68k.h"
 #include "musashi_hooks.h"
@@ -19,6 +20,7 @@ u32 g_cpu_hz = 7500000u;
 u32 g_line_cycles = 480u;
 static int g_cpu_type = M68K_CPU_TYPE_68000;
 extern u32 g_scc_char_cycles;
+emu_config g_cfg;
 
 static u64 base_cycles;
 static bool in_cpu;
@@ -185,47 +187,11 @@ static void print_trace_tail(void)
 
 static void usage(const char *a0)
 {
+    fprintf(stderr, "usage: %s [options]\nSettings (also config file keys, without the --):\n", a0);
+    config_usage(stderr);
     fprintf(stderr,
-            "usage: %s [options]\n"
-            "  --rom-h FILE --rom-l FILE   ROM halves to run instead of the built-in 1616/OS V4.7x\n"
-            "  --cpu 68000|68010           processor (68000 = 7.5 MHz, 68010 = 15 MHz)\n"
-            "  --no-enterproc-fix          run the ROM's scheduler code unpatched on a 68010\n"
-            "                              (see docs/68010-scheduler-frame.md)\n"
-            "  --mhz N                     override the clock\n"
-            "  --ram-exp N                 expansion RAM in MB (0-4, default 4; 0 = no RAM on the memory\n"
-            "                              board, and no board at all unless --scsi is given)\n"
-            "  --smartwatch                fit a Dallas SmartWatch clock under the low ROM, set to the host's\n"
-            "                              local time (disk a070: swget reads it, swset sets it)\n"
-            "  --smartwatch-time \"Y-M-D H:M:S\"  the same, starting at the given time (1980 to 2079)\n"
-            "  --fd0 IMG --fd1 IMG         floppy images for the SSDCC card (/f0, /f1; 1 KB blocks)\n"
-            "  --hd0 IMG --hd1 IMG         SCSI disk images behind the SSDCC (/h0, /h1)\n"
-            "  --ssdcc-irq LEVEL           link the SSDCC's EIRQ1 to this 68000 level (1, 5, 6 or 7; Minix\n"
-            "                              needs 1 or 5); default not linked, as 1616/OS polls\n"
-            "                              images are written in place; make them read only to protect them\n"
-            "                              IMG \"empty\" fits the card with nothing in that unit\n"
-            "  --scsi ID=IMG               whole-drive disk on the memory board's SCSI (ID 0-7, repeatable;\n"
-            "                              scsidvr.mrd serves ID 0 as /s0-/s3, xscsidvr.mrd ID 1 as /x0-/x3);\n"
-            "                              the SSDCC's /h0 and /h1 are partitions 0 and 1 of the ID 0 drive\n"
-            "                              unless --hd0/--hd1 give images of their own\n"
-            "  --control PATH              control socket for disk changes and resets (tools/emu1616ctl)\n"
-            "  --dip HEX                   input port switch bits (default b0: run mode, console on video)\n"
-            "  --serial-a SPEC --serial-b SPEC   null | stdio | pty | tcp:PORT | file:PATH\n"
-            "                              | tty:DEVICE (a host serial port: follows the baud rate, bits,\n"
-            "                              parity, DTR, RTS, DCD and CTS; tty:DEVICE,local for a cable\n"
-            "                              without DCD and CTS)\n"
-            "                              | mouse (Mouse Systems, MGR and SSEG) | mouse:ms (Microsoft);\n"
-            "                              click the window to capture the mouse, Ctrl+Shift+F10 releases it\n"
-            "  --baud N                    serial character rate (0 = very fast; a tty follows the SCC)\n"
+            "Test and debug options (command line only):\n"
             "  --cycles N | --seconds S    stop after N CPU cycles / S emulated seconds\n"
-            "  --headless                  no window (default: SDL window, paced to real time)\n"
-            "  --crt-blur off|sharp|soft   CRT look: scan lines and beam blur, in the window and screen\n"
-            "                              dumps (default sharp in the window, off when headless;\n"
-            "                              Ctrl+Shift+F12 cycles sharp, soft, off in the window)\n"
-            "  --no-mgr-pal                board without the MGR PAL: CRTC MA13 does not select MGR's\n"
-            "                              1-bit mode (needed for SSEG's EGA mode, which sets MA13)\n"
-            "  --wav FILE                  write the sound output to a WAV file (mono, 48 kHz)\n"
-            "  --no-audio                  no sound device in window mode\n"
-            "  --realtime                  pace to 7.5 MHz even when headless\n"
             "  --dump-fb FILE.ppm          write the display at exit\n"
             "  --dump-fb-at S:FILE.ppm     write the display at S emulated seconds (repeatable)\n"
             "  --reset-at S                press the reset button (warm reset) at S emulated seconds (repeatable)\n"
@@ -239,107 +205,64 @@ static void usage(const char *a0)
             "  --log-rom-writes            log the first write to each ROM address (writes there are lost)\n"
             "  --break-after CYCLES        only honour --break after this many cycles\n"
             "  --dump-mem ADDR             print 128 bytes of memory at exit (hex address)\n"
-            "  --dump-ram FILE             write $000000-$47FFFF (all RAM; $FF where none) to FILE at exit\n",
-            a0);
+            "  --dump-ram FILE             write $000000-$47FFFF (all RAM; $FF where none) to FILE at exit\n");
 }
 
 int main(int argc, char **argv)
 {
-    const char *roh = NULL, *rol = NULL; /* NULL: the built-in ROM */
-    const char *sa = "null", *sb = "null", *dump = NULL;
-    int expmb = 4; /* the memory board fully fitted */
+    emu_config *cfg = &g_cfg;
+    const char *dump = NULL, *save_to = NULL;
     u64 limit = 0;
-    bool realtime = false, headless = false, gui = false, mute = false;
-    int crt_mode = -1; /* --crt-blur: 0 off, 1 sharp, 2 soft; -1 not given */
-    int ep_fix = -1; /* -1 = default: on for the 68010 */
-    const char *disk[4] = {NULL, NULL, NULL, NULL}; /* SSDCC units */
-    const char *scsi[8] = {NULL}; /* memory board SCSI IDs */
-    const char *ctlpath = NULL;
-    const char *wavpath = NULL;
+    double limit_s = -1, keys_at_s = -1;
+    bool gui = false;
     unsigned long last_frame = 0;
     bool halted_exit = false;
     int shot_n = 0;
-    u8 dip = 0xB0;
-    struct { u64 at; const char *path; bool done; } shots[8];
-    struct { u64 at; bool done; } resets[4];
+    struct { double at_s; u64 at; const char *path; bool done; } shots[8];
+    struct { double at_s; u64 at; bool done; } resets[4];
     int nresets = 0;
     int nshots = 0;
+    char err[600], pbuf[4096];
 
-    /* The clock is needed to convert times in the other options, so read it first. */
-    double mhz = 0;
-    for (int i = 1; i + 1 < argc; i++) {
-        if (!strcmp(argv[i], "--cpu")) {
-            if (!strcmp(argv[i + 1], "68010")) { g_cpu_type = M68K_CPU_TYPE_68010; if (mhz == 0) mhz = 15; }
-            else if (strcmp(argv[i + 1], "68000")) { usage(argv[0]); return 2; }
-        } else if (!strcmp(argv[i], "--mhz")) {
-            mhz = atof(argv[i + 1]);
+    /* Settings: defaults, then the config file, then the options, wherever
+     * --config is on the line. */
+    config_defaults(cfg);
+    for (int i = 1; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--config")) {
+            if (!config_load(cfg, config_path(argv[i + 1], pbuf, sizeof pbuf), err, sizeof err)) {
+                fprintf(stderr, "--config: %s\n", err);
+                return 2;
+            }
+            break;
         }
-    }
-    if (mhz == 0) mhz = 7.5;
-    if (mhz < 1 || mhz > 40) { fprintf(stderr, "--mhz out of range\n"); return 2; }
-    g_cpu_hz = (u32)(mhz * 1e6);
-    g_line_cycles = (u32)(g_cpu_hz / 15625u);
-
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         const char *n = (i + 1 < argc) ? argv[i + 1] : NULL;
+        int used = config_cli(cfg, argc, argv, i, err, sizeof err);
+        if (used < 0) { fprintf(stderr, "%s\n", err); return 2; }
+        if (used > 0) { i += used - 1; continue; }
 #define OPT(s) (!strcmp(a, s) && n && ++i)
-        if (OPT("--cpu") || OPT("--mhz")) { /* handled above */ }
-        else if (OPT("--rom-h")) roh = n;
-        else if (OPT("--rom-l")) rol = n;
-        else if (OPT("--ram-exp")) expmb = atoi(n);
-        else if (!strcmp(a, "--smartwatch")) smartwatch_fit(NULL);
-        else if (!strcmp(a, "--log-rom-writes")) g_log_rom_writes = true;
-        else if (OPT("--smartwatch-time")) {
-            if (!smartwatch_fit(n)) {
-                fprintf(stderr, "--smartwatch-time takes \"YYYY-MM-DD HH:MM:SS\", 1980 to 2079\n");
-                return 2;
-            }
-        }
-        else if (OPT("--fd0")) disk[0] = n;
-        else if (OPT("--fd1")) disk[1] = n;
-        else if (OPT("--hd0")) disk[2] = n;
-        else if (OPT("--hd1")) disk[3] = n;
-        else if (OPT("--ssdcc-irq")) {
-            int lv = atoi(n);
-            if (lv < 1 || lv > 7 || (lv >= 2 && lv <= 4)) {
-                fprintf(stderr, "--ssdcc-irq: level 1, 5, 6 or 7 (2 to 4 are the VIA, SCC and cassette)\n");
-                return 2;
-            }
-            ssdcc_set_irq_level(lv);
-        }
+        if (OPT("--config")) { /* read above */ }
+        else if (OPT("--save-config")) save_to = n;
         else if (OPT("--scsi")) {
-            char *eq;
+            char *eq, key[8];
             long id = strtol(n, &eq, 10);
             if (eq == n || *eq != '=' || id < 0 || id > 7) { fprintf(stderr, "--scsi: ID=IMG, ID 0-7\n"); return 2; }
-            scsi[id] = eq + 1;
+            snprintf(key, sizeof key, "scsi%ld", id);
+            if (!config_parse(cfg, config_find(key), eq + 1, NULL, err, sizeof err)) {
+                fprintf(stderr, "--scsi: %s\n", err);
+                return 2;
+            }
         }
-        else if (OPT("--control")) ctlpath = n;
-        else if (OPT("--dip")) dip = (u8)strtoul(n, NULL, 16);
-        else if (OPT("--serial-a")) sa = n;
-        else if (OPT("--serial-b")) sb = n;
-        else if (OPT("--baud")) { long b = atol(n); g_scc_char_cycles = b > 0 ? (u32)(CPU_HZ * 10L / b) : 100; }
+        else if (!strcmp(a, "--log-rom-writes")) g_log_rom_writes = true;
         else if (OPT("--cycles")) limit = strtoull(n, NULL, 0);
-        else if (OPT("--seconds")) limit = (u64)(atof(n) * CPU_HZ);
-        else if (!strcmp(a, "--realtime")) realtime = true;
-        else if (!strcmp(a, "--headless")) headless = true;
-        else if (!strcmp(a, "--no-mgr-pal")) g_mgr_pal = false;
-        else if (OPT("--crt-blur")) {
-            if (!strcmp(n, "off")) crt_mode = 0;
-            else if (!strcmp(n, "sharp")) crt_mode = 1;
-            else if (!strcmp(n, "soft")) crt_mode = 2;
-            else { fprintf(stderr, "--crt-blur: off, sharp or soft\n"); return 2; }
-        }
-        else if (!strcmp(a, "--no-audio")) mute = true;
-        else if (!strcmp(a, "--enterproc-fix")) ep_fix = 1;
-        else if (!strcmp(a, "--no-enterproc-fix")) ep_fix = 0;
-        else if (OPT("--wav")) wavpath = n;
+        else if (OPT("--seconds")) limit_s = atof(n);
         else if (OPT("--dump-fb")) dump = n;
         else if (OPT("--reset-at") && nresets < 4) {
-            resets[nresets].at = (u64)(atof(n) * CPU_HZ);
+            resets[nresets].at_s = atof(n);
             resets[nresets++].done = false;
         } else if (OPT("--dump-fb-at") && nshots < 8) {
-            shots[nshots].at = (u64)(atof(n) * CPU_HZ);
+            shots[nshots].at_s = atof(n);
             const char *c = strchr(n, ':');
             shots[nshots].path = c ? c + 1 : "shot.ppm";
             shots[nshots++].done = false;
@@ -349,7 +272,7 @@ int main(int argc, char **argv)
                 else type_buf[type_len++] = *p;
             }
         }
-        else if (OPT("--keys-at")) type_at = (u64)(atof(n) * CPU_HZ);
+        else if (OPT("--keys-at")) keys_at_s = atof(n);
         else if (!strcmp(a, "--log-io")) g_log_io = true;
         else if (OPT("--trace-tail")) trace_tail = atoi(n);
         else if (OPT("--trace-from")) { trace_all = true; trace_from = strtoull(n, NULL, 0); }
@@ -368,13 +291,35 @@ int main(int argc, char **argv)
         else if (OPT("--dump-ram")) dump_ram = n;
         else { usage(argv[0]); return 2; }
     }
-    if (expmb < 0 || expmb > 4) { fprintf(stderr, "--ram-exp must be 0 to 4\n"); return 2; }
+    if (!config_check(cfg, err, sizeof err)) { fprintf(stderr, "%s\n", err); return 2; }
+    if (save_to) {
+        const char *p = config_path(save_to, pbuf, sizeof pbuf);
+        if (!config_save(cfg, p, err, sizeof err)) { fprintf(stderr, "--save-config: %s\n", err); return 1; }
+        fprintf(stderr, "settings written to %s\n", p);
+        return 0;
+    }
 
+    /* The clock comes first: the times in the other options are in emulated seconds. */
+    if (cfg->cpu == 1) g_cpu_type = M68K_CPU_TYPE_68010;
+    double mhz = cfg->mhz > 0 ? cfg->mhz : cfg->cpu == 1 ? 15 : 7.5;
+    g_cpu_hz = (u32)(mhz * 1e6);
+    g_line_cycles = (u32)(g_cpu_hz / 15625u);
+    if (limit_s >= 0) limit = (u64)(limit_s * CPU_HZ);
+    if (keys_at_s >= 0) type_at = (u64)(keys_at_s * CPU_HZ);
+    for (int i = 0; i < nresets; i++) resets[i].at = (u64)(resets[i].at_s * CPU_HZ);
+    for (int i = 0; i < nshots; i++) shots[i].at = (u64)(shots[i].at_s * CPU_HZ);
+    if (cfg->baud >= 0) g_scc_char_cycles = cfg->baud > 0 ? (u32)(CPU_HZ * 10L / cfg->baud) : 100;
+    g_mgr_pal = cfg->mgr_pal;
+    if (cfg->ssdcc_irq) ssdcc_set_irq_level(cfg->ssdcc_irq);
+    if (cfg->smartwatch_time) smartwatch_fit(cfg->smartwatch_time);
+    else if (cfg->smartwatch) smartwatch_fit(NULL);
+
+    int expmb = cfg->ram_exp;
     bus_init(expmb);
     exp_megs = expmb;
-    bus_set_dip(dip);
-    if (!roh != !rol) { fprintf(stderr, "give both --rom-h and --rom-l\n"); return 2; }
-    if (!roh) {
+    bus_set_dip((u8)cfg->dip);
+    int ep_fix = cfg->enterproc_fix;
+    if (!cfg->rom_h) {
         /* The built-in 1616/OS V4.7x (builtin-rom/README.md), which builds its own
          * 68010 scheduler frame, so the V4.5a enterproc patch is not tried. */
         extern const unsigned char builtin_rom_h[], builtin_rom_l[];
@@ -386,8 +331,8 @@ int main(int argc, char **argv)
         }
         bus_load_rom_data(builtin_rom_h, builtin_rom_l);
         if (ep_fix < 0) ep_fix = 0;
-    } else if (!bus_load_rom(roh, rol)) {
-        fprintf(stderr, "cannot load ROMs %s %s\n", roh, rol);
+    } else if (!bus_load_rom(cfg->rom_h, cfg->rom_l)) {
+        fprintf(stderr, "cannot load ROMs %s %s\n", cfg->rom_h, cfg->rom_l);
         return 1;
     }
     if (ep_fix < 0) ep_fix = (g_cpu_type == M68K_CPU_TYPE_68010);
@@ -396,23 +341,23 @@ int main(int argc, char **argv)
         else fprintf(stderr, "enterproc: ROM code not recognised, not patched\n");
     }
     for (int u = 0; u < 4; u++)
-        if (disk[u] && !ssdcc_attach(u, disk[u])) return 1;
+        if (cfg->disk[u] && !ssdcc_attach(u, cfg->disk[u])) return 1;
     ncr_init();
     /* The 5380 is on the memory board, which is fitted when it has RAM or a
      * drive on its SCSI port: the SCSI part decodes on its own (a086
      * howitworks.doc 2.6), so a board with no RAM mapped still has it. */
     bool any_scsi = false;
-    for (int id = 0; id < 8; id++) any_scsi |= scsi[id] != NULL;
+    for (int id = 0; id < 8; id++) any_scsi |= cfg->scsi[id] != NULL;
     ncr_set_present(expmb > 0 || any_scsi);
     for (int id = 0; id < 8; id++) {
-        if (!scsi[id]) continue;
-        if (!ncr_attach(id, scsi[id])) return 1;
+        if (!cfg->scsi[id]) continue;
+        if (!ncr_attach(id, cfg->scsi[id])) return 1;
     }
     /* The SSDCC's SCSI port shares the cable: /h0 and /h1 without images of their
      * own are partitions 0 and 1 of the drive on ID 0, and the card is fitted. */
-    if (scsi[0] && (!disk[2] || !disk[3])) ssdcc_use_drive(!disk[2], !disk[3]);
-    if (ctlpath && !control_open(ctlpath)) return 1;
-    serial_backend *ba = serial_open(sa), *bb = serial_open(sb);
+    if (cfg->scsi[0] && (!cfg->disk[2] || !cfg->disk[3])) ssdcc_use_drive(!cfg->disk[2], !cfg->disk[3]);
+    if (cfg->control && !control_open(cfg->control)) return 1;
+    serial_backend *ba = serial_open(cfg->serial[0]), *bb = serial_open(cfg->serial[1]);
     if (!ba || !bb) return 1;
     scc_attach(1, ba);
     scc_attach(0, bb);
@@ -420,11 +365,13 @@ int main(int argc, char **argv)
 
     /* The CRT look defaults to sharp in a window; screen dumps from headless
      * runs stay the exact frame unless --crt-blur asks for it. */
-    if (crt_mode < 0) crt_mode = headless ? 0 : 1;
-    g_crt = crt_mode != 0;
-    g_crt_blur = crt_mode == 1 ? 1 : 0;
-    if (!headless) { gui = gui_init(); if (gui) realtime = true; }
-    if (!audio_init(gui && !mute, wavpath)) return 1;
+    bool realtime = cfg->realtime;
+    if (cfg->crt_blur < 0) cfg->crt_blur = cfg->headless ? 0 : 1;
+    g_crt = cfg->crt_blur != 0;
+    g_crt_blur = cfg->crt_blur == 1 ? 1 : 0;
+    if (!cfg->headless) { gui = gui_init(); if (gui) realtime = true; }
+    if (!g_crt) cfg->crt_blur = 0; /* the window could not make the CRT textures */
+    if (!audio_init(gui && cfg->audio, cfg->wav)) return 1;
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 

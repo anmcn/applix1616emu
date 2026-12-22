@@ -88,7 +88,9 @@ Peripheral details:
 | `ncr5380.c` | NCR5380 and SCSI disks | Registers at `FFDE00`, the wait state and EOP windows at `+$100` and `+$180`, initiator only; whole-drive images of 512-byte sectors. See "Memory board SCSI" |
 | `audio.c` | DAC and mux | Four held levels; output 0 = right, 1 = left; 48 kHz stereo to an SDL queue and `--wav` file |
 | `debug.c` | Monitor | Breakpoints, memory and register dump, trace log, disassembly via Musashi |
-| `main.c` | Command line, scheduler | Options for ROM paths, RAM size, SCSI images, headless mode, serial target |
+| `main.c` | Command line, scheduler | Settings from `config.c`, test and debug options, the main loop |
+| `config.c` | Settings | The settings table, options, config files; see "Configuration" |
+| `live.c` | Live changes | Disk, serial and CRT changes on a running machine; see "Live changes" |
 
 ### Timing model
 
@@ -504,7 +506,8 @@ original disks.
 `--control PATH` opens a Unix socket (mode 0600, owner only) and
 `tools/emu1616ctl` sends it one command per connection: `status`, `insert UNIT
 PATH`, `eject UNIT`, `reset [cold]`, `type TEXT`, `mouse DX DY [BUTTONS]` and
-`serial a|b SPEC|unplug` (see "Host serial ports"). The reply starts with `ok`
+`serial a|b SPEC|unplug` (see "Host serial ports"), and `get`, `set KEY VALUE`
+and `save PATH` (see "Configuration"). The reply starts with `ok`
 or `error:`. The tool sends absolute paths, because the emulator may run in
 another directory; it reads the socket from `-s PATH` or `$EMU1616_CONTROL`.
 `src/control.c` polls the socket once per emulated frame, so commands run
@@ -534,6 +537,74 @@ between instructions without locks.
 - The socket path is refused if it is a live socket or a file of another
   kind; a socket left by an emulator that has exited is replaced. The socket
   file is removed at exit.
+
+### Configuration
+
+The user-facing settings are one table, `tab[]` in `src/config.c`, and one
+struct, `emu_config` in `src/config.h`. Each entry gives a key, a value type
+(text, path, device spec, integer, hex, real, on/off, or a choice of words), a
+range or word list, a group (machine, media, ports, display, host), whether it
+can change while running, and its help text. The command line, config files,
+`--help`, the control socket and any future front end all read the same table,
+so a new setting is one table entry plus the code that uses it.
+
+- The key is also the option: `--KEY VALUE`, or `--KEY` and `--no-KEY` for an
+  on/off setting (`--no-audio`, `--no-mgr-pal`). `--scsi ID=IMG` sets `scsiID`.
+  Settings marked "auto" accept `auto` (the default worked out at start-up:
+  the CPU's clock, the enterproc fix, the CRT look, the serial rate).
+- Test and debug options (`--seconds`, `--dump-fb`, `--keys`, `--trace-*` and
+  so on) stay command-line only, in `main.c`. They describe one run, not a
+  machine.
+- `--config NAME` reads `key = value` lines (`#` starts a comment line; an
+  empty value means the default) before the options, so options given as well
+  override the file wherever `--config` is on the line. NAME with no `/` and
+  no `.conf` is a profile, `$XDG_CONFIG_HOME/emu1616/NAME.conf` (else
+  `~/.config/emu1616`). Relative paths in a file are from the file's
+  directory, so a profile can sit beside its disk images.
+- `--save-config NAME` writes the settings (file and options combined) and
+  exits. The file lists every setting by group, with the defaults commented
+  out, and has absolute paths. It is written to a temporary file and renamed.
+- The control socket's `get [KEY]` lists the running machine's settings,
+  `set KEY VALUE` changes one, and `save PATH` writes them as a config file.
+
+#### Live changes
+
+`live_set()` in `src/live.c` is the one way to change a running machine. The
+control socket's `insert`, `eject`, `serial` and `set`, and the window's
+Ctrl+Shift+F12, all go through it, so they behave the same and `g_cfg` always
+says what is fitted now (`save` then writes the machine as it is). It parses
+and checks the value before touching the machine, refuses settings that only
+take effect at power on, and returns "wait" while the SSDCC is busy, so a
+caller tries again next frame. Live settings are the SSDCC units (`fd0` to
+`hd1`, with `empty` to eject), `serial-a`, `serial-b` and `crt-blur`.
+
+#### Front ends
+
+A GUI is planned as a panel drawn in the emulator window, over the screen
+texture, with a small immediate-mode C toolkit (Nuklear is the first choice:
+one vendored header and an SDL2 renderer backend, so no new system
+dependency). It is not built yet. The groundwork keeps the toolkit replaceable:
+
+- Toolkit code only lays out the settings table and calls `live_set()`,
+  `config_save()` and the reset request. Widgets follow from the value type
+  and the group; tooltips from the help text. Nothing in `config.c` or
+  `live.c` knows about SDL or a toolkit.
+- The toolkit is to sit behind a small interface in `gui.c` (init with the
+  SDL window and renderer, offer each event and learn whether the panel used
+  it, draw after the screen, shut down), in a file of its own chosen at build
+  time, with a build that has no panel at all. Swapping toolkits means
+  writing that one file again.
+- The panel stays optional for a plain 1990s window: it can be left out of
+  the build, and a `panel` setting (`--no-panel`) turns it off at run time,
+  leaving only the hot keys. It never draws into the frame buffer that
+  `--dump-fb` and the tests read.
+- A front end in another process can use the control socket instead
+  (`get`, `set`, `save`).
+
+Host specifics are kept in one place each, so a port to another host changes
+known functions: the profile directory and absolute paths (`config_dir()` and
+`abs_path()` in `config.c`), the control socket (Unix domain, `control.c`),
+and the host serial port (termios, `serial.c`).
 
 ## Phases
 
@@ -706,3 +777,8 @@ Next: check the SCSI model against an image of a real drive (open item
     DTR, RTS, DCD, CTS and break need a check on a real port (a loopback
     plug, see "Host serial ports"). Not modelled: receiving a break, and
     parity and framing errors.
+11. **GUI front end.** Not built; the design is in "Front ends". To decide when
+    it is: the panel's hot key, how start-up settings are edited (a page that
+    saves the settings and power cycles the machine), and how disk images are
+    chosen (a browser over the disk library, or a native file dialog such as
+    tinyfiledialogs). Text size on HiDPI screens needs checking.

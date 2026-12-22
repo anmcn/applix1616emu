@@ -67,7 +67,10 @@ any ROM. The disk tests are skipped when the disk collection under
 `--smartwatch` fits the Dallas SmartWatch clock many 1616s had, set to the
 host's time, so boot disks that run `swget` start with the right date.
 
-`./build/emu1616 --help` lists every option. Disk images are written in place,
+`./build/emu1616 --help` lists every option. Settings can also come from a
+file of `key = value` lines (`--config FILE`, or `--config NAME` for a profile
+in `~/.config/emu1616`), and `--save-config NAME` writes the current ones
+out. Options override the file. Disk images are written in place,
 so keep copies of the ones you care about or make them read only.
 
 Keys in the window:

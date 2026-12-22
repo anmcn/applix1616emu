@@ -11,12 +11,20 @@
  *   eject UNIT
  *   reset [cold]           reset button, or power cycle (clears RAM)
  *   type TEXT              type on the keyboard; \n is Return, \\ a backslash
+ *   mouse DX DY [BUTTONS]  move the serial mouse
+ *   serial a|b SPEC|unplug plug a device into a serial port, or pull the cable
+ *   get [KEY]              settings as "key = value" lines (config.h), or one
+ *   set KEY VALUE          change a live setting (fd0..hd1, serial-a/b, crt-blur)
+ *   save PATH              write the current settings as a config file
  *   help
+ *
+ * insert, eject and serial are set fd0.., set serial-a.. under other names.
  *
  * The socket is polled once per emulated frame from the main loop, so commands
  * run between instructions with no locking. A disk change waits while the card
  * is in the middle of a command, so a block transfer never spans two images. */
 #define _GNU_SOURCE /* accept4 */
+#include "config.h"
 #include "emu.h"
 
 #include <errno.h>
@@ -108,7 +116,7 @@ static bool run_command(struct client *c, char *line)
 
     if (!verb || !strcmp(verb, "help")) {
         reply(c, "ok\nstatus\ninsert fd0|fd1|hd0|hd1 PATH\neject fd0|fd1|hd0|hd1\nreset [cold]\ntype TEXT\n"
-                 "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\n");
+                 "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\nget [KEY]\nset KEY VALUE\nsave PATH\n");
     } else if (!strcmp(verb, "status")) {
         int n = snprintf(out, sizeof out, "ok\ntime: %.3f s\nkeys queued: %zu\n", (double)emu_now() / CPU_HZ,
                          emu_keys_queued());
@@ -120,9 +128,9 @@ static bool run_command(struct client *c, char *line)
         if (u < 0) { reply(c, "error: unit must be fd0, fd1, hd0 or hd1\n"); return true; }
         if (ins && (!rest || !*rest)) { reply(c, "error: insert needs a path\n"); return true; }
         if (!ins && rest && *rest) { reply(c, "error: eject takes only a unit\n"); return true; }
-        if (ssdcc_busy()) return false;
-        bool ok = ssdcc_change(u, ins ? rest : NULL, msg, sizeof msg);
-        snprintf(out, sizeof out, ok ? "ok\n%s\n" : "error: %s\n", msg);
+        live_result r = live_set(unit, ins ? rest : "empty", msg, sizeof msg);
+        if (r == LIVE_WAIT) return false;
+        snprintf(out, sizeof out, r == LIVE_DONE ? "ok\n%s\n" : "error: %s\n", msg);
         reply(c, out);
     } else if (!strcmp(verb, "type")) {
         /* Everything after "type " is the text, spaces included. */
@@ -150,14 +158,40 @@ static bool run_command(struct client *c, char *line)
         int ch = unit && !strcmp(unit, "a") ? 1 : unit && !strcmp(unit, "b") ? 0 : -1;
         if (ch < 0 || !rest || !*rest) { reply(c, "error: serial a|b SPEC|unplug\n"); return true; }
         const char *spec = !strcmp(rest, "unplug") ? "unplugged" : rest;
-        if ((!strcmp(spec, "mouse") || !strcmp(spec, "mouse:ms")) && mouse_attached()) {
-            reply(c, "error: the mouse is already plugged in\n");
+        live_result r = live_set(ch ? "serial-a" : "serial-b", spec, msg, sizeof msg);
+        snprintf(out, sizeof out, r == LIVE_DONE ? "ok\n%s\n" : "error: %s\n", msg);
+        reply(c, out);
+    } else if (!strcmp(verb, "get")) {
+        size_t n, len = (size_t)snprintf(out, sizeof out, "ok\n");
+        const cfg_setting *t = config_settings(&n);
+        if (unit && !config_find(unit)) {
+            snprintf(out, sizeof out, "error: unknown setting \"%.100s\"\n", unit);
+            reply(c, out);
             return true;
         }
-        serial_backend *nb = serial_open(spec);
-        if (!nb) { snprintf(out, sizeof out, "error: cannot open \"%.200s\"\n", spec); reply(c, out); return true; }
-        serial_close(scc_plug(ch, nb));
-        snprintf(out, sizeof out, "ok\nserial %c: %s\n", ch ? 'A' : 'B', serial_describe(nb));
+        static char big[16384]; /* every setting with its value */
+        memcpy(big, out, len + 1);
+        for (size_t i = 0; i < n; i++) {
+            if (unit && strcmp(unit, t[i].key)) continue;
+            char v[1100];
+            config_format(&g_cfg, &t[i], v, sizeof v);
+            len += (size_t)snprintf(big + len, sizeof big - len, "%s = %s\n", t[i].key, v);
+            if (len >= sizeof big) { len = sizeof big - 1; break; }
+        }
+        reply(c, big);
+    } else if (!strcmp(verb, "set")) {
+        if (!unit) { reply(c, "error: set KEY VALUE\n"); return true; }
+        live_result r = live_set(unit, rest ? rest : "", msg, sizeof msg);
+        if (r == LIVE_WAIT) return false;
+        snprintf(out, sizeof out, r == LIVE_DONE ? "ok\n%s\n" : "error: %s\n", msg);
+        reply(c, out);
+    } else if (!strcmp(verb, "save")) {
+        /* The path is the rest of the line, spaces included. */
+        char p[LINEMAX];
+        snprintf(p, sizeof p, "%s%s%s", unit ? unit : "", rest && *rest ? " " : "", rest ? rest : "");
+        if (!*p) { reply(c, "error: save PATH\n"); return true; }
+        bool ok = config_save(&g_cfg, p, msg, sizeof msg);
+        snprintf(out, sizeof out, ok ? "ok\nsettings written to %.900s\n" : "error: %s\n", ok ? p : msg);
         reply(c, out);
     } else if (!strcmp(verb, "reset")) {
         bool cold = unit && !strcmp(unit, "cold");
