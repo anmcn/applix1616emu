@@ -4,8 +4,8 @@
  * talks to it through a pair of byte latches at $FFFFC1 (odd lane). This
  * module skips the Z80 and answers the command protocol used by the 1616/OS
  * driver (ksrc/ssrom/ssdddvr.c) directly from image files:
- *   units 0 and 1: floppies /f0 and /f1; units 2 and 3: SCSI disks /h0, /h1.
- * Each image is a flat file of 1 KB logical blocks.
+ *   units 0 and 1: floppies /f0 and /f1, flat files of 1 KB logical blocks;
+ *   units 2 and 3: /h0 and /h1, partitions 0 and 1 of the SCSI drive at ID 0.
  *
  * Registers, offsets from $FFFFC1:
  *   +0  DATA      read: next byte from the card; write: byte to the card
@@ -20,15 +20,14 @@
  * set the interrupt flag and a block read or write finishes, as Minix expects.
  * It reaches the CPU only when --ssdcc-irq gives the INT LEVEL strap.
  *
- * A whole-drive image on SCSI ID 0 (--scsi 0=FILE, the memory board's disk)
- * also serves /h0 and /h1 when they have no image of their own: the card maps
- * units 2 and 3 through the drive's partition table, as the real card does
- * with the disk on the shared SCSI cable (docs/ssdcc-hard-disk.md).
+ * The SCSI drives are on the bus the card shares with the memory board
+ * (ncr5380.c). The card maps units 2 and 3 through the partition table of the
+ * drive at ID 0, as the real card does (docs/ssdcc-hard-disk.md), and reads the
+ * table again at a cold reset.
  *
- * Images can be changed while running (control socket). A floppy change takes
- * effect at once; the OS notices it by itself. A SCSI disk change is held until
- * the next cold reset, because the OS sizes and reads a fixed disk only when it
- * starts. See docs/emulator-design.md, "SSDCC disk controller". */
+ * Floppies can be changed while running (control socket); the OS notices a
+ * change by itself. SCSI drives change only with the power off. See
+ * docs/emulator-design.md, "SSDCC disk controller". */
 #include "emu.h"
 
 #include <errno.h>
@@ -54,7 +53,7 @@ enum {
 /* Status codes are this emulator's own; the OS only shows the text that
  * DCC_ERRMES returns for them. The texts are the SSDCC V2.2 ROM's. */
 /* The ROM puts the drive number into the /RDY and SCSI texts, so each unit has its own code.
- * /h0 and /h1 are separate images here, reported as SCSI IDs 0 and 1. */
+ * An empty /h0 or /h1 is reported as SCSI ID 0 or 1 not responding. */
 enum { E_OK, E_NOREADY0, E_NOTFOUND, E_WPROT, E_UNIT, E_SCSI0, E_NOREADY1, E_SCSI1 };
 static const char *const errtext[] = {
     [E_OK] = "No error",
@@ -68,21 +67,23 @@ static const char *const errtext[] = {
 };
 
 struct image {
-    int fd; /* -1 = no image */
+    int fd;    /* floppy image file, or -1 */
+    int drive; /* SCSI ID of a hard disk partition, or -1 */
     bool ro;
     u32 nblocks;
     char *path;
-    off_t base; /* byte offset of block 0: a partition of a whole-drive image */
+    u32 base;  /* the partition's first sector on the drive */
 };
+#define NO_IMAGE ((struct image){.fd = -1, .drive = -1})
 
 static struct unit {
     struct image img;
-    bool pending;          /* SCSI unit: a change waits for the next cold reset */
-    bool from_drive;       /* SCSI unit: follows the partition table of the SCSI drive */
-    struct image next;     /* the change (fd -1 = eject) */
     u32 reads, writes;
-} units[NUNITS] = {[0 ... NUNITS - 1] = {.img.fd = -1, .next.fd = -1}};
+} units[NUNITS] = {[0 ... NUNITS - 1] = {.img = {.fd = -1, .drive = -1}}};
 static bool present;
+static bool on_bus; /* a drive at SCSI ID 0: /h0 and /h1 follow its table */
+
+static bool has_image(const struct image *im) { return im->fd >= 0 || im->drive >= 0; }
 
 /* EIRQ1 (docs/ssdcc-emulation.md, "Interrupts"). The V2.2 firmware raises it
  * before the status byte of each block read or write while the flag set by
@@ -110,7 +111,7 @@ static const char *const unitname[NUNITS] = {"fd0", "fd1", "hd0", "hd1"};
 
 int ssdcc_unit_number(const char *name)
 {
-    for (int i = 0; i < NUNITS; i++)
+    for (int i = 0; i < 2; i++)
         if (!strcmp(name, unitname[i])) return i;
     return -1;
 }
@@ -119,7 +120,7 @@ static void image_close(struct image *im)
 {
     if (im->fd >= 0) close(im->fd);
     free(im->path);
-    *im = (struct image){.fd = -1};
+    *im = NO_IMAGE;
 }
 
 /* Open an image file. Fails with a message in err; *im is untouched then. */
@@ -128,21 +129,10 @@ static void image_close(struct image *im)
 static void hd_size_warning(int unit, const struct image *im)
 {
     static const u32 limit[NUNITS] = {0, 0, 40960, 16384};
-    if (unit >= 2 && im->fd >= 0 && im->nblocks > limit[unit])
+    if (unit >= 2 && has_image(im) && im->nblocks > limit[unit])
         fprintf(stderr,
                 "warning: %s has %u blocks; the ROM's bitmap buffer for /h%d covers %u. Give blockdev at most %u\n",
                 im->path, im->nblocks, unit - 2, limit[unit], limit[unit]);
-}
-
-/* A whole-drive image starts with a partition table whose first entry is sector 2,
- * not a root block; as a flat /h0 or /h1 image it would read as garbage. */
-static void drive_image_warning(int unit, const struct image *im)
-{
-    u8 t[4];
-    if (unit < 2 || im->fd < 0 || pread(im->fd, t, 4, 0) != 4) return;
-    if ((t[0] | t[1] << 8 | (t[2] & 0x1F) << 16) == 2)
-        fprintf(stderr, "warning: %s looks like a whole-drive image (partition table in sector 0); "
-                        "attach it with --scsi 0=%s instead\n", im->path, im->path);
 }
 
 static bool image_open(struct image *im, const char *path, char *err, size_t errlen)
@@ -166,19 +156,19 @@ static bool image_open(struct image *im, const char *path, char *err, size_t err
                 (unsigned long long)n, MAXBLOCKS);
         n = MAXBLOCKS;
     }
-    *im = (struct image){.fd = fd, .ro = ro, .nblocks = (u32)n, .path = strdup(path)};
+    *im = (struct image){.fd = fd, .drive = -1, .ro = ro, .nblocks = (u32)n, .path = strdup(path)};
     return true;
 }
 
 static void image_describe(const struct image *im, char *buf, size_t len)
 {
-    if (im->fd < 0) snprintf(buf, len, "empty");
+    if (!has_image(im)) snprintf(buf, len, "empty");
     else snprintf(buf, len, "%s, %u blocks, %s", im->path, im->nblocks, im->ro ? "read only" : "read-write");
 }
 
 bool ssdcc_present(void) { return present; }
 
-/* Start-up: "empty" fits the card with nothing in that unit. */
+/* Start-up, floppy units: "empty" fits the card with nothing in that unit. */
 bool ssdcc_attach(int unit, const char *path)
 {
     struct unit *u = &units[unit];
@@ -192,8 +182,6 @@ bool ssdcc_attach(int unit, const char *path)
     if (!image_open(&im, path, err, sizeof err)) { fprintf(stderr, "%s\n", err); return false; }
     image_close(&u->img);
     u->img = im;
-    hd_size_warning(unit, &im);
-    drive_image_warning(unit, &im);
     image_describe(&im, d, sizeof d);
     fprintf(stderr, "ssdcc %s: %s\n", unitname[unit], d);
     return true;
@@ -201,7 +189,7 @@ bool ssdcc_attach(int unit, const char *path)
 
 bool ssdcc_busy(void) { return cmd != 0; }
 
-/* Runtime change. path NULL = eject. Returns false with a reason in msg. */
+/* Runtime floppy change. path NULL = eject. Returns false with a reason in msg. */
 bool ssdcc_change(int unit, const char *path, char *msg, size_t len)
 {
     if (!present) {
@@ -209,21 +197,13 @@ bool ssdcc_change(int unit, const char *path, char *msg, size_t len)
         return false;
     }
     struct unit *u = &units[unit];
-    struct image im = {.fd = -1};
+    struct image im = NO_IMAGE;
     if (path && !image_open(&im, path, msg, len)) return false;
     char d[300];
-    hd_size_warning(unit, &im);
     image_describe(&im, d, sizeof d);
-    if (unit < 2) {
-        image_close(&u->img);
-        u->img = im;
-        snprintf(msg, len, "%s: %s", unitname[unit], d);
-    } else {
-        if (u->pending) image_close(&u->next);
-        u->next = im;
-        u->pending = true;
-        snprintf(msg, len, "%s: %s at the next cold reset (\"reset cold\")", unitname[unit], d);
-    }
+    image_close(&u->img);
+    u->img = im;
+    snprintf(msg, len, "%s: %s", unitname[unit], d);
     fprintf(stderr, "ssdcc %s\n", msg);
     return true;
 }
@@ -260,33 +240,28 @@ static void map_unit(int n)
 {
     struct unit *u = &units[n];
     image_close(&u->img);
-    bool ro0;
-    u32 sects0;
-    const char *path0;
-    int fd0 = ncr_drive_fd(0, &ro0, &sects0, &path0);
+    u32 sects0, sects;
+    const char *spec0, *spec;
     u8 t[BLK];
-    if (fd0 < 0 || pread(fd0, t, BLK, 0) != BLK) return;
+    if (!ncr_drive(0, &sects0, &spec0) || ncr_drive_io(0, 0, t, false) || ncr_drive_io(0, 1, t + 512, false))
+        return;
     int id;
     u32 start, size;
     if (!table_entry(t, n - 2, &id, &start, &size, sects0)) return;
-    bool ro;
-    u32 sects;
-    const char *path;
-    int fd = ncr_drive_fd(id, &ro, &sects, &path);
-    if (fd < 0 || start >= sects) return;
+    if (!ncr_drive(id, &sects, &spec) || start >= sects) return;
     if (size > sects - start) size = sects - start;
     u32 nb = size / 2;
     if (nb > MAXBLOCKS) nb = MAXBLOCKS;
     char name[300];
-    snprintf(name, sizeof name, "%s partition %d (SCSI ID %d)", path, n - 2, id);
-    u->img = (struct image){.fd = dup(fd), .ro = ro, .nblocks = nb, .path = strdup(name),
-                            .base = (off_t)start * 512};
+    snprintf(name, sizeof name, "%.200s partition %d (SCSI ID %d)", spec, n - 2, id);
+    u->img = (struct image){.fd = -1, .drive = id, .ro = ncr_drive_ro(id, start), .nblocks = nb,
+                            .path = strdup(name), .base = start};
 }
 
 static void map_drive(bool log)
 {
+    if (!on_bus) return;
     for (int i = 2; i < NUNITS; i++) {
-        if (!units[i].from_drive) continue;
         map_unit(i);
         if (!log) continue;
         char d[300];
@@ -296,30 +271,17 @@ static void map_drive(bool log)
     }
 }
 
-/* /h0 (and /h1) without an image of their own follow the drive on SCSI ID 0. */
-void ssdcc_use_drive(bool hd0, bool hd1)
+/* Fit the card; with drive0, /h0 and /h1 follow the drive at SCSI ID 0. */
+void ssdcc_use_drive(bool drive0)
 {
     present = true;
-    units[2].from_drive = hd0;
-    units[3].from_drive = hd1;
+    on_bus = drive0;
     map_drive(true);
 }
 
 void ssdcc_cold_reset(void)
 {
     map_drive(false); /* the table may have changed (scsiutil -p, hdconfig) */
-    for (int i = 0; i < NUNITS; i++) {
-        struct unit *u = &units[i];
-        if (!u->pending) continue;
-        u->from_drive = false;
-        image_close(&u->img);
-        u->img = u->next;
-        u->next = (struct image){.fd = -1};
-        u->pending = false;
-        char d[300];
-        image_describe(&u->img, d, sizeof d);
-        fprintf(stderr, "ssdcc %s: %s\n", unitname[i], d);
-    }
 }
 
 /* One line per unit, for the control socket. */
@@ -329,15 +291,10 @@ void ssdcc_status(char *buf, size_t len)
     if (!present) { snprintf(buf, len, "ssdcc: not fitted\n"); return; }
     for (int i = 0; i < NUNITS && n < len; i++) {
         const struct unit *u = &units[i];
-        char d[300], p[320] = "";
+        char d[300];
         image_describe(&u->img, d, sizeof d);
-        if (u->pending) {
-            char nd[300];
-            image_describe(&u->next, nd, sizeof nd);
-            snprintf(p, sizeof p, " (next cold reset: %s)", nd);
-        }
-        n += (size_t)snprintf(buf + n, len - n, "%s: %s; %u reads, %u writes%s\n", unitname[i], d, u->reads,
-                              u->writes, p);
+        n += (size_t)snprintf(buf + n, len - n, "%s: %s; %u reads, %u writes\n", unitname[i], d, u->reads,
+                              u->writes);
     }
 }
 
@@ -364,7 +321,7 @@ void ssdcc_int_ack(int level)
 static int check_unit(int n, u32 block)
 {
     if (n >= NUNITS) return E_UNIT;
-    if (units[n].img.fd < 0) {
+    if (!has_image(&units[n].img)) {
         static const int noimg[] = {E_NOREADY0, E_NOREADY1, E_SCSI0, E_SCSI1};
         return noimg[n];
     }
@@ -376,7 +333,12 @@ static void do_read(int n, u32 block)
 {
     int ec = check_unit(n, block);
     u8 buf[BLK];
-    if (ec == E_OK && pread(units[n].img.fd, buf, BLK, units[n].img.base + (off_t)block * BLK) != BLK)
+    const struct image *im = &units[n].img;
+    if (ec == E_OK && im->drive >= 0) {
+        if (ncr_drive_io(im->drive, im->base + 2 * block, buf, false) ||
+            ncr_drive_io(im->drive, im->base + 2 * block + 1, buf + 512, false))
+            ec = E_NOTFOUND;
+    } else if (ec == E_OK && pread(im->fd, buf, BLK, (off_t)block * BLK) != BLK)
         ec = E_NOTFOUND;
     if (g_log_io) emu_log("SSDCC read unit %d block %u -> %d", n, block, ec);
     raise_irq();
@@ -390,8 +352,13 @@ static void do_read(int n, u32 block)
 static void do_write(int n, u32 block)
 {
     int ec = check_unit(n, block);
-    if (ec == E_OK && units[n].img.ro) ec = E_WPROT;
-    if (ec == E_OK && pwrite(units[n].img.fd, wbuf, BLK, units[n].img.base + (off_t)block * BLK) != BLK)
+    const struct image *im = &units[n].img;
+    if (ec == E_OK && im->ro) ec = E_WPROT;
+    if (ec == E_OK && im->drive >= 0) {
+        if (ncr_drive_io(im->drive, im->base + 2 * block, wbuf, true) ||
+            ncr_drive_io(im->drive, im->base + 2 * block + 1, wbuf + 512, true))
+            ec = E_WPROT;
+    } else if (ec == E_OK && pwrite(im->fd, wbuf, BLK, (off_t)block * BLK) != BLK)
         ec = E_WPROT;
     if (g_log_io) emu_log("SSDCC write unit %d block %u -> %d", n, block, ec);
     if (ec == E_OK) units[n].writes++;

@@ -4,8 +4,8 @@
 usage: emu1616ctl [-s SOCKET] COMMAND [ARGS...]
 
   status                    emulated time and the SSDCC units
-  insert fd0|fd1|hd0|hd1 IMAGE
-  eject fd0|fd1|hd0|hd1
+  insert fd0|fd1 IMAGE
+  eject fd0|fd1
   reset [cold]
   type TEXT                 \n is Return, \\ a backslash
   mouse DX DY [BUTTONS]     move the serial mouse (x right, y down);
@@ -14,17 +14,18 @@ usage: emu1616ctl [-s SOCKET] COMMAND [ARGS...]
                             --serial-a SPEC), or pull the cable: no data,
                             DCD and CTS off
   get [KEY]                 the running machine's settings, as key = value
-  set KEY VALUE             change a setting: fd0, fd1, hd0, hd1 (an image
-                            or "empty"), serial-a, serial-b and crt-blur at
-                            once, any other at the next "reset cold"
+  set KEY VALUE             change a setting: fd0, fd1 (an image or
+                            "empty"), serial-a, serial-b and crt-blur at
+                            once, any other (scsi0 to scsi7 among them) at
+                            the next "reset cold"
   save PATH                 write the settings as a config file for
                             emu1616 --config PATH
   panel open|close          show or hide the window's settings panel
   help
 
 SOCKET is the emulator's --control PATH; it defaults to $EMU1616_CONTROL.
-A floppy change takes effect at once. A hard disk change waits for
-"reset cold". Exit status: 0 ok, 1 the emulator refused, 2 usage or
+A floppy change takes effect at once. A SCSI drive change waits for
+"reset cold", which restarts the emulator. Exit status: 0 ok, 1 the emulator refused, 2 usage or
 connection error.
 """
 import os
@@ -43,11 +44,16 @@ def main(argv):
     if not sock:
         print("emu1616ctl: no socket (use -s PATH or set EMU1616_CONTROL)", file=sys.stderr)
         return 2
-    disks = ("fd0", "fd1", "hd0", "hd1")
+    disks = ("fd0", "fd1") + tuple(f"scsi{i}" for i in range(8))
     # The emulator may run in another directory: send absolute paths.
     if (args[0] == "insert" or (args[0] == "set" and len(args) >= 2 and args[1] in disks)) \
             and len(args) >= 3 and " ".join(args[2:]) != "empty":
-        args = args[:2] + [os.path.abspath(" ".join(args[2:]))]
+        path = " ".join(args[2:])
+        if path.startswith("parts:"):
+            path = "parts:" + ",".join(os.path.abspath(p) for p in path[6:].split(","))
+        else:
+            path = os.path.abspath(path)
+        args = args[:2] + [path]
     if args[0] == "save" and len(args) >= 2:
         args = args[:1] + [os.path.abspath(" ".join(args[1:]))]
     if (args[0] == "serial" or (args[0] == "set" and len(args) >= 2 and args[1].startswith("serial-"))) \

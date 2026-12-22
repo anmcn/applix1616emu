@@ -294,11 +294,12 @@ code must keep IX and IY, which the ROM uses as pointers.
 
 ## The emulator today
 
-`--hd0` and `--hd1` take flat images, one file per partition, block `b` at
-offset `1024 b`. Without them, a whole-drive image on `--scsi 0=FILE` (512-byte
-sectors, shared with the memory board's NCR5380) serves units 2 and 3: the
-emulator reads the table from the drive's first 1 KB at start-up, at a cold
-reset and on `DCC_NEWDISK`, and maps unit `2 + n` to entry `n`:
+The drive on `--scsi 0=` (shared with the memory board's NCR5380) serves
+units 2 and 3. It is a whole-drive image of 512-byte sectors, or a drive
+built from volume files with `parts:H0,H1`, whose table the emulator makes
+(`docs/emulator-design.md`, "Memory board SCSI"). The emulator reads the
+table from the drive's first 1 KB at start-up, at a cold reset and on
+`DCC_NEWDISK`, and maps unit `2 + n` to entry `n`:
 
 - the start is bits 0 to 20 of the entry and the target is the mask in
   byte 3 (`scsiutil` writes `LUN + 1` there, which for LUN 0 is mask 1, ID 0);
@@ -315,7 +316,7 @@ re-loaded table from partition 0's target rather than always ID 0, maps
 units 2 to 15 where the emulator has only `/h0` and `/h1`, and does not
 check a partition's size, where the emulator ends each unit at its
 partition. `disklib.py mkscsi` turns flat images into such a drive, one
-partition each. A whole-drive image given to `--hd0` gets a warning.
+partition each; `parts:` does the same without copying the images.
 
 Unit 16, `DCC_SET_ID`, `DCC_SCSICMND`, `DCC_READMEM` and `DCC_SFMT` are still
 ignored, so `hdconfig` and `config` cannot run; `scsiutil` (memory board) can

@@ -40,8 +40,9 @@ typedef struct emu_config {
     int dip;
     int mgr_pal;
     /* media */
-    char *disk[4];       /* SSDCC fd0, fd1, hd0, hd1; "empty" = unit with nothing in it */
-    char *scsi[8];       /* memory board SCSI IDs */
+    char *disk[2];       /* SSDCC fd0, fd1; "empty" = unit with nothing in it */
+    char *scsi[8];       /* drives on the SCSI bus, by ID: an image or "parts:A,B,..." */
+    int memory_board;    /* -1 = fitted with RAM or a SCSI drive */
     /* ports */
     char *serial[2];     /* A, B */
     int baud;            /* -1 = default */

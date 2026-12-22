@@ -324,6 +324,10 @@ int main(int argc, char **argv)
         else if (OPT("--break-after")) break_after = strtoull(n, NULL, 0);
         else if (OPT("--dump-mem")) { dump_addr = (u32)strtoul(n, NULL, 16); dump_len = 128; }
         else if (OPT("--dump-ram")) dump_ram = n;
+        else if (!strcmp(a, "--hd0") || !strcmp(a, "--hd1")) {
+            fprintf(stderr, "%s is gone: give the volumes as --scsi 0=parts:H0.IMG,H1.IMG\n", a);
+            return 2;
+        }
         else { usage(argv[0]); return 2; }
     }
     if (!config_check(cfg, err, sizeof err)) { fprintf(stderr, "%s\n", err); return 2; }
@@ -375,7 +379,7 @@ int main(int argc, char **argv)
         if (bus_patch_enterproc() == 0) fprintf(stderr, "enterproc: patched for 68010 frames\n");
         else fprintf(stderr, "enterproc: ROM code not recognised, not patched\n");
     }
-    for (int u = 0; u < 4; u++)
+    for (int u = 0; u < 2; u++)
         if (cfg->disk[u] && !ssdcc_attach(u, cfg->disk[u])) return 1;
     ncr_init();
     /* The 5380 is on the memory board, which is fitted when it has RAM or a
@@ -383,14 +387,15 @@ int main(int argc, char **argv)
      * howitworks.doc 2.6), so a board with no RAM mapped still has it. */
     bool any_scsi = false;
     for (int id = 0; id < 8; id++) any_scsi |= cfg->scsi[id] != NULL;
-    ncr_set_present(expmb > 0 || any_scsi);
+    ncr_set_present(cfg->memory_board < 0 ? expmb > 0 || any_scsi : cfg->memory_board);
     for (int id = 0; id < 8; id++) {
         if (!cfg->scsi[id]) continue;
         if (!ncr_attach(id, cfg->scsi[id])) return 1;
     }
-    /* The SSDCC's SCSI port shares the cable: /h0 and /h1 without images of their
-     * own are partitions 0 and 1 of the drive on ID 0, and the card is fitted. */
-    if (cfg->scsi[0] && (!cfg->disk[2] || !cfg->disk[3])) ssdcc_use_drive(!cfg->disk[2], !cfg->disk[3]);
+    /* The SSDCC's SCSI port shares the cable: /h0 and /h1 are partitions 0 and 1
+     * of the drive on ID 0, and the card is fitted. It is also fitted when the
+     * drives have no other host. */
+    if (cfg->scsi[0] || (any_scsi && !ncr_present())) ssdcc_use_drive(cfg->scsi[0] != NULL);
     if (cfg->control && !control_open(cfg->control)) return 1;
     serial_backend *ba = serial_open(cfg->serial[0]), *bb = serial_open(cfg->serial[1]);
     if (!ba || !bb) return 1;

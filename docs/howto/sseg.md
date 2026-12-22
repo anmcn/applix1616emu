@@ -53,7 +53,7 @@ python3 tools/disklib.py mkfs $S/h0.img $S/tree --blocks 8192 --name ssegdisk
    prompt is `/rd>`, and nothing is on the path: give `buildmrd` in full.
 
 ```sh
-./build/emu1616 --hd0 $S/h0.img --serial-a mouse
+./build/emu1616 --scsi 0=parts:$S/h0.img --serial-a mouse
 ```
 
 ```
@@ -102,20 +102,20 @@ SSEG line and then the ssegxmp demo. Add `--rom-h rom/1616_U25H.rom
 responding" for the missing `/h1`.
 
 ```sh
-./build/emu1616 --headless --hd0 $S/h0.img --seconds 40 --keys-at 12 \
+./build/emu1616 --headless --scsi 0=parts:$S/h0.img --seconds 40 --keys-at 12 \
     --keys '/h0/bin/buildmrd -v64 -o/h0/mrdrivers /h0/sseg/support/sseg.mrd\n'
-./build/emu1616 --headless --hd0 $S/h0.img --seconds 40 --keys-at 12 \
+./build/emu1616 --headless --scsi 0=parts:$S/h0.img --seconds 40 --keys-at 12 \
     --keys '/h0/sseg/examples/c/ssegxmp\n' --dump-fb $S/xmp.ppm
 ```
 
 ## The installer
 
-b057 and b058 also boot into `Install`, which asks about the system and
-copies the parts chosen to a target disk. It then says to add `SSEG.mrd` to
-the boot disk's `mrdrivers` with `buildmrd` and to do a level 0 reset, which
-is steps 2 and 3 above. Boot it with `--fd0` on a writable copy of the disk
-(`disklib.py work b057`) and the target as `--hd0`. The installer was run
-from b058 earlier in this project; this HOWTO does not depend on it.
+b057 and b058 also boot into `Install`, which asks about the system and copies
+the parts chosen to a target disk. It then says to add `SSEG.mrd` to the boot
+disk's `mrdrivers` with `buildmrd` and to do a level 0 reset, which is steps 2
+and 3 above. Boot it with `--fd0` on a writable copy of the disk (`disklib.py
+work b057`) and the target as `--scsi 0=parts:FILE`. The installer was run from
+b058 earlier in this project; this HOWTO does not depend on it.
 
 ## Open items
 

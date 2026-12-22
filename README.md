@@ -61,7 +61,7 @@ any ROM. The disk tests are skipped when the disk collection under
 
 ## Running
 
-    ./build/emu1616 --fd0 disk.img --hd0 hdd.img
+    ./build/emu1616 --fd0 disk.img --scsi 0=parts:hdd.img   # one volume: /h0
     ./build/emu1616 --scsi 0=drive.img    # whole drive: /h0 and /s0
 
 `--smartwatch` fits the Dallas SmartWatch clock many 1616s had, set to the

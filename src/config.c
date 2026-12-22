@@ -13,7 +13,7 @@
 
 #define F(m) offsetof(emu_config, m)
 #define SCSI(i) {"scsi" #i, CFG_PATH, CFG_MEDIA, CFG_NOCLI, F(scsi[i]), NULL, 0, 0, NULL, \
-                 "whole-drive disk on the memory board's SCSI ID " #i}
+                 "drive on SCSI ID " #i ": a whole-drive image, or parts:VOL,VOL,..."}
 
 static const cfg_setting tab[] = {
     {"rom-h", CFG_PATH, CFG_MACHINE, 0, F(rom_h), NULL, 0, 0, "--rom-h FILE --rom-l FILE",
@@ -26,7 +26,11 @@ static const cfg_setting tab[] = {
     {"mhz", CFG_REAL, CFG_MACHINE, CFG_AUTO, F(mhz), NULL, 1, 40, "--mhz N", "override the clock"},
     {"ram-exp", CFG_INT, CFG_MACHINE, 0, F(ram_exp), NULL, 0, 4, "--ram-exp N",
      "expansion RAM in MB (0-4, default 4; 0 = no RAM on the memory\n"
-     "board, and no board at all unless --scsi is given)"},
+     "board)"},
+    {"memory-board", CFG_BOOL, CFG_MACHINE, CFG_AUTO, F(memory_board), NULL, 0, 0, "--no-memory-board",
+     "no memory board (needs --ram-exp 0): the SCSI drives are reached\n"
+     "through the SSDCC only; by default the board is fitted when it\n"
+     "has RAM or there is a SCSI drive"},
     {"smartwatch", CFG_BOOL, CFG_MACHINE, 0, F(smartwatch), NULL, 0, 0, "--smartwatch",
      "fit a Dallas SmartWatch clock under the low ROM, set to the host's\n"
      "local time (disk a070: swget reads it, swset sets it)"},
@@ -35,11 +39,6 @@ static const cfg_setting tab[] = {
     {"fd0", CFG_PATH, CFG_MEDIA, CFG_LIVE, F(disk[0]), "empty", 0, 0, "--fd0 IMG --fd1 IMG",
      "floppy images for the SSDCC card (/f0, /f1; 1 KB blocks)"},
     {"fd1", CFG_PATH, CFG_MEDIA, CFG_LIVE, F(disk[1]), "empty", 0, 0, NULL, "SSDCC floppy unit 1 (/f1)"},
-    {"hd0", CFG_PATH, CFG_MEDIA, CFG_LIVE, F(disk[2]), "empty", 0, 0, "--hd0 IMG --hd1 IMG",
-     "SCSI disk images behind the SSDCC (/h0, /h1)\n"
-     "images are written in place; make them read only to protect them\n"
-     "IMG \"empty\" fits the card with nothing in that unit"},
-    {"hd1", CFG_PATH, CFG_MEDIA, CFG_LIVE, F(disk[3]), "empty", 0, 0, NULL, "SSDCC hard disk unit 1 (/h1)"},
     {"ssdcc-irq", CFG_INT, CFG_MACHINE, 0, F(ssdcc_irq), NULL, 0, 7, "--ssdcc-irq LEVEL",
      "link the SSDCC's EIRQ1 to this 68000 level (1, 5, 6 or 7; Minix\n"
      "needs 1 or 5); default not linked (0), as 1616/OS polls"},
@@ -102,7 +101,7 @@ static char *sdup(const char *s) { return s ? strdup(s) : NULL; }
 void config_defaults(emu_config *c)
 {
     *c = (emu_config){
-        .mhz = -1, .ram_exp = 4, .enterproc_fix = -1, .dip = 0xB0, .mgr_pal = 1,
+        .mhz = -1, .ram_exp = 4, .enterproc_fix = -1, .memory_board = -1, .dip = 0xB0, .mgr_pal = 1,
         .baud = -1, .crt_blur = -1, .audio = 1, .panel = 1,
     };
     c->serial[0] = sdup("null");
@@ -164,6 +163,22 @@ static char *abs_path(const char *p)
     return join(buf, p);
 }
 
+/* A path, or "parts:A,B,..." with each file joined to base or made absolute. */
+static char *path_list(const char *spec, const char *base, bool absolute)
+{
+    if (strncmp(spec, "parts:", 6)) return absolute ? abs_path(spec) : join(base, spec);
+    char *r = strdup("parts:"), *list = strdup(spec + 6), *save = NULL;
+    for (char *p = list ? strtok_r(list, ",", &save) : NULL; r && p; p = strtok_r(NULL, ",", &save)) {
+        char *full = absolute ? abs_path(p) : join(base, p), *n = NULL;
+        if (!full || asprintf(&n, "%s%s%s", r, r[6] ? "," : "", full) < 0) n = NULL;
+        free(full);
+        free(r);
+        r = n;
+    }
+    free(list);
+    return r;
+}
+
 /* A device spec with its file: or tty: path joined to base, or made absolute. */
 static char *device_path(const char *spec, const char *base, bool absolute)
 {
@@ -204,7 +219,7 @@ bool config_parse(emu_config *c, const cfg_setting *s, const char *val, const ch
     case CFG_PATH:
     case CFG_DEVICE: {
         char *v = s->type == CFG_DEVICE ? device_path(val, base, false)
-                  : s->type == CFG_PATH && word_index(s->values, val) < 0 ? join(base, val)
+                  : s->type == CFG_PATH && word_index(s->values, val) < 0 ? path_list(val, base, false)
                                                                           : strdup(val);
         if (!v) { snprintf(err, n, "%s: out of memory", s->key); return false; }
         free(*str_at(c, s));
@@ -307,6 +322,10 @@ int config_cli(emu_config *c, int argc, char **argv, int i, char *err, size_t n)
 bool config_check(const emu_config *c, char *err, size_t n)
 {
     if (!c->rom_h != !c->rom_l) { snprintf(err, n, "give both rom-h and rom-l"); return false; }
+    if (c->memory_board == 0 && c->ram_exp > 0) {
+        snprintf(err, n, "memory-board off needs ram-exp 0 (the expansion RAM is on that board)");
+        return false;
+    }
     if (c->ssdcc_irq >= 2 && c->ssdcc_irq <= 4) {
         snprintf(err, n, "ssdcc-irq: level 1, 5, 6 or 7 (2 to 4 are the VIA, SCC and cassette)");
         return false;
@@ -350,15 +369,17 @@ void config_usage(FILE *f)
 {
     for (size_t i = 0; i < NTAB; i++) {
         const cfg_setting *s = &tab[i];
-        const char *use = s->use;
+        const char *use = strcmp(s->key, "scsi0") ? s->use : "--scsi ID=IMG";
         if (!use) continue;
-        if (!strcmp(s->key, "scsi0")) use = "--scsi ID=IMG";
         const char *h = s->help;
         if (!strcmp(s->key, "scsi0"))
-            h = "whole-drive disk on the memory board's SCSI (ID 0-7, repeatable;\n"
-                "scsidvr.mrd serves ID 0 as /s0-/s3, xscsidvr.mrd ID 1 as /x0-/x3);\n"
-                "the SSDCC's /h0 and /h1 are partitions 0 and 1 of the ID 0 drive\n"
-                "unless --hd0/--hd1 give images of their own";
+            h = "a drive on the SCSI bus that the memory board and the SSDCC\n"
+                "share (ID 0-7, repeatable). IMG is a whole-drive image with its\n"
+                "partition table, or parts:VOL,VOL,... for a drive made of volume\n"
+                "files (one 1616/OS or Minix file system each), partitions 0, 1, ...\n"
+                "The SSDCC's /h0 and /h1 are partitions 0 and 1 of the ID 0 drive;\n"
+                "scsidvr.mrd serves ID 0 as /s0-/s3, xscsidvr.mrd ID 1 as /x0-/x3.\n"
+                "Images are written in place; make them read only to protect them";
         size_t ul = strlen(use);
         fprintf(f, "  %s%*s", use, ul < 27 ? (int)(28 - ul) : 2, "");
         for (const char *p = h; *p;) {
@@ -420,7 +441,10 @@ bool config_load(emu_config *c, const char *path, char *err, size_t n)
         while (*v == ' ' || *v == '\t') v++;
         const cfg_setting *s = config_find(k);
         char e2[300];
-        if (!s) { snprintf(err, n, "%s:%d: unknown setting \"%s\"", path, ln, k); ok = false; }
+        if (!s && (!strcmp(k, "hd0") || !strcmp(k, "hd1"))) {
+            snprintf(err, n, "%s:%d: hd0 and hd1 are gone: give the volumes as scsi0 = parts:H0.IMG,H1.IMG", path, ln);
+            ok = false;
+        } else if (!s) { snprintf(err, n, "%s:%d: unknown setting \"%s\"", path, ln, k); ok = false; }
         else if (!config_parse(c, s, v, base, e2, sizeof e2)) { snprintf(err, n, "%s:%d: %s", path, ln, e2); ok = false; }
     }
     fclose(f);
@@ -454,7 +478,7 @@ bool config_save(const emu_config *c, const char *path, char *err, size_t n)
             bool def = config_is_default(c, s);
             if (!def && (s->type == CFG_PATH || s->type == CFG_DEVICE) && *v &&
                 word_index(s->values, v) < 0) {
-                char *a = s->type == CFG_DEVICE ? device_path(v, NULL, true) : abs_path(v);
+                char *a = s->type == CFG_DEVICE ? device_path(v, NULL, true) : path_list(v, NULL, true);
                 if (a) { snprintf(v, sizeof v, "%s", a); free(a); }
             }
             fprintf(f, "%s%s = %s\n", def ? "# " : "", s->key, v);

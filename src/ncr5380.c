@@ -19,9 +19,12 @@
  * a bus error here (haulio() installs a handler for exactly that).
  *
  * The targets answer at once, so the driver's timeouts never run out. Each one
- * is a whole-drive image of 512-byte sectors, written in place; the MRD reads
- * its partition table from the first sectors itself. See
- * docs/emulator-design.md, "Memory board SCSI". */
+ * is a whole-drive image of 512-byte sectors, written in place, or a drive
+ * built from volume files ("parts:A,B"): sectors 0 and 1 then hold a partition
+ * table made here, kept in memory, and each volume follows the one before it.
+ * The MRD reads the partition table from the first sectors itself, and so does
+ * the SSDCC (ncr_drive_io), which shares the bus. See docs/emulator-design.md,
+ * "Memory board SCSI". */
 #include "emu.h"
 
 #include <errno.h>
@@ -53,11 +56,25 @@ enum { PH_DATAOUT = 0, PH_DATAIN = 1, PH_COMMAND = 2, PH_STATUS = 3, PH_MSGOUT =
 /* Sense keys */
 enum { SK_NONE = 0, SK_ILLEGAL = 5, SK_PROTECT = 7 };
 
-struct target {
+#define MAXVOL 14 /* the SSDCC's units 2 to 15 */
+
+/* A file holding sectors first .. first + nsect - 1 of a drive. */
+struct vol {
     int fd;
     bool ro;
-    u32 nsect;
+    u32 first, nsect;
     char *path;
+};
+
+struct target {
+    int nvol;          /* 0: no drive at this ID */
+    struct vol v[MAXVOL];
+    bool parts;        /* built from volume files: sectors 0 and 1 are hdr */
+    u8 hdr[2 * SECT];
+    bool hdr_warned;
+    bool ro;           /* every file read only */
+    u32 nsect;
+    char *spec;
     u32 reads, writes;
     u8 sense_key, asc;
 };
@@ -133,9 +150,34 @@ static void check(struct target *t, u8 key, u8 asc)
     finish(2); /* CHECK CONDITION */
 }
 
+/* Sector s of a drive: 0 done, 1 write protected, 2 I/O error (a read
+ * that fails gives zeros). */
+static int sect_io(struct target *t, u32 s, u8 *b, bool wr)
+{
+    if (t->parts && s < 2) {
+        if (!wr) { memcpy(b, t->hdr + s * SECT, SECT); return 0; }
+        memcpy(t->hdr + s * SECT, b, SECT);
+        if (!t->hdr_warned)
+            fprintf(stderr, "warning: SCSI %d: the partition table of a parts: drive is kept in memory only\n",
+                    (int)(t - tg));
+        t->hdr_warned = true;
+        return 0;
+    }
+    for (int i = 0; i < t->nvol; i++) {
+        struct vol *v = &t->v[i];
+        if (s < v->first || s - v->first >= v->nsect) continue;
+        off_t o = (off_t)(s - v->first) * SECT;
+        if (wr) return v->ro ? 1 : pwrite(v->fd, b, SECT, o) == SECT ? 0 : 2;
+        if (pread(v->fd, b, SECT, o) != SECT) memset(b, 0, SECT);
+        return 0;
+    }
+    if (!wr) memset(b, 0, SECT);
+    return 2;
+}
+
 static bool load_sector(struct target *t)
 {
-    if (pread(t->fd, buf, SECT, (off_t)lba * SECT) != SECT) memset(buf, 0, SECT);
+    sect_io(t, lba, buf, false);
     t->reads++;
     lba++;
     buf_pos = 0;
@@ -284,7 +326,9 @@ static void step(u8 v)
         buf[buf_pos++] = v;
         if (buf_pos < buf_len) { enter(PH_DATAOUT); break; }
         if (xfer == X_WRITE) {
-            if (pwrite(t->fd, buf, SECT, (off_t)lba * SECT) != SECT) { check(t, 3, 0x0C); break; } /* write error */
+            int r = sect_io(t, lba, buf, true);
+            if (r == 1) { check(t, SK_PROTECT, 0x27); break; }
+            if (r) { check(t, 3, 0x0C); break; } /* write error */
             t->writes++;
             lba++;
         }
@@ -339,7 +383,7 @@ static void write_icr(u8 v)
     if ((icr & ICR_SEL) && !(old & ICR_SEL) && cur < 0 && (icr & ICR_DB)) {
         int bits = __builtin_popcount(odr);
         for (int id = 0; id < NIDS; id++) {
-            if (!(odr & (1u << id)) || tg[id].fd < 0) continue;
+            if (!(odr & (1u << id)) || !tg[id].nvol) continue;
             if (id == 6 && bits > 1) continue; /* the 1616's own ID */
             cur = id;
             selecting = true;
@@ -456,10 +500,10 @@ bool ncr_write(u32 a, u8 v)
 
 /* ---- images ---- */
 
-bool ncr_attach(int id, const char *path)
+/* Open one file of a drive: a whole drive (512-byte sectors) or a volume
+ * (1 KB blocks, so that every partition starts on a block). */
+static bool open_vol(const char *path, bool whole, struct vol *v)
 {
-    if (id < 0 || id >= NIDS) { fprintf(stderr, "--scsi: ID %d out of range (0-7)\n", id); return false; }
-    struct target *t = &tg[id];
     bool ro = false;
     int fd = open(path, O_RDWR);
     if (fd < 0 && (errno == EACCES || errno == EROFS)) {
@@ -469,32 +513,115 @@ bool ncr_attach(int id, const char *path)
     if (fd < 0) { fprintf(stderr, "%s: %s\n", path, strerror(errno)); return false; }
     struct stat st;
     if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size < 2 * SECT) {
-        fprintf(stderr, "%s: not a SCSI disk image (a regular file of at least 1 KB)\n", path);
+        fprintf(stderr, "%s: not a %s (a regular file of at least 1 KB)\n", path,
+                whole ? "SCSI disk image" : "volume image");
         close(fd);
         return false;
     }
-    if (st.st_size % SECT)
-        fprintf(stderr, "warning: %s is not a whole number of %d-byte sectors; the tail is ignored\n", path, SECT);
-    if (id == 6) fprintf(stderr, "warning: SCSI ID 6 is the 1616's own ID; the driver cannot select it\n");
-    if (t->fd >= 0) close(t->fd);
-    free(t->path);
-    *t = (struct target){.fd = fd, .ro = ro, .nsect = (u32)(st.st_size / SECT), .path = strdup(path)};
+    off_t unit = whole ? SECT : 2 * SECT;
+    if (st.st_size % unit)
+        fprintf(stderr, "warning: %s is not a whole number of %d-byte %s; the tail is ignored\n", path, (int)unit,
+                whole ? "sectors" : "blocks");
+    *v = (struct vol){.fd = fd, .ro = ro, .nsect = (u32)(st.st_size / unit * (unit / SECT)), .path = strdup(path)};
     return true;
 }
 
-/* The open image of target id, for the SSDCC's view of the same drive; -1 if none. */
-int ncr_drive_fd(int id, bool *ro, u32 *nsect, const char **path)
+static void drop(struct target *t)
 {
-    if (id < 0 || id >= NIDS || tg[id].fd < 0) return -1;
-    *ro = tg[id].ro;
+    for (int i = 0; i < t->nvol; i++) {
+        close(t->v[i].fd);
+        free(t->v[i].path);
+    }
+    free(t->spec);
+    memset(t, 0, sizeof *t);
+}
+
+/* spec: a whole-drive image, or "parts:A,B,..." volume files, partitions 0, 1, ... */
+bool ncr_attach(int id, const char *spec)
+{
+    if (id < 0 || id >= NIDS) { fprintf(stderr, "--scsi: ID %d out of range (0-7)\n", id); return false; }
+    struct target t = {0};
+    if (!strncmp(spec, "parts:", 6)) {
+        t.parts = true;
+        u32 first = 2; /* sectors 0 and 1 are the table, as scsiutil and hdconfig leave them */
+        char *list = strdup(spec + 6), *save = NULL;
+        bool ok = list != NULL;
+        for (char *p = ok ? strtok_r(list, ",", &save) : NULL; ok && p; p = strtok_r(NULL, ",", &save)) {
+            if (t.nvol == MAXVOL) {
+                fprintf(stderr, "--scsi %d: at most %d volumes\n", id, MAXVOL);
+                ok = false;
+            } else if (first > 0x1FFFFF) {
+                fprintf(stderr, "--scsi %d: %s starts past sector 2097151, which the table cannot hold\n", id, p);
+                ok = false;
+            } else if ((ok = open_vol(p, false, &t.v[t.nvol]))) {
+                /* Table entry: the start in bits 0-20, low byte first, and in the top
+                 * byte LUN + 1 as scsiutil writes it (the SSDCC reads it as target
+                 * mask 1, ID 0). */
+                u8 *e = t.hdr + 4 * t.nvol;
+                e[0] = (u8)first, e[1] = (u8)(first >> 8), e[2] = (u8)(first >> 16), e[3] = 1;
+                t.v[t.nvol].first = first;
+                first += t.v[t.nvol++].nsect;
+            }
+        }
+        free(list);
+        if (ok && !t.nvol) fprintf(stderr, "--scsi %d: parts: needs at least one volume file\n", id), ok = false;
+        if (ok && first > 0x1FFFFF)
+            fprintf(stderr, "--scsi %d: the volumes add up to more than 2097151 sectors (1 GB)\n", id), ok = false;
+        if (!ok) { drop(&t); return false; }
+        /* One more entry at the end of the drive, as mkscsi writes it: the
+         * driver ends each partition at the next larger start. */
+        u8 *e = t.hdr + 4 * t.nvol;
+        e[0] = (u8)first, e[1] = (u8)(first >> 8), e[2] = (u8)(first >> 16), e[3] = 1;
+        t.nsect = first;
+        if (t.nvol > 4)
+            fprintf(stderr, "warning: SCSI %d: scsidvr.mrd sees only the first 4 partitions "
+                            "(scsidvr6.mrd 6, the SSDCC 2)\n", id);
+    } else {
+        if (!open_vol(spec, true, &t.v[0])) return false;
+        t.nvol = 1;
+        t.nsect = t.v[0].nsect;
+        u8 s0[4];
+        if (pread(t.v[0].fd, s0, 4, 0) == 4 && (s0[0] | s0[1] << 8 | (s0[2] & 0x1F) << 16) != 2)
+            fprintf(stderr, "warning: %s has no partition table (first partition at sector 2); "
+                            "a single volume is attached as parts:%s\n", spec, spec);
+    }
+    t.ro = true;
+    for (int i = 0; i < t.nvol; i++) t.ro &= t.v[i].ro;
+    t.spec = strdup(spec);
+    if (id == 6) fprintf(stderr, "warning: SCSI ID 6 is the 1616's own ID; the driver cannot select it\n");
+    drop(&tg[id]);
+    tg[id] = t;
+    return true;
+}
+
+/* The drive at id, for the SSDCC's view of the same bus; false if none. */
+bool ncr_drive(int id, u32 *nsect, const char **spec)
+{
+    if (id < 0 || id >= NIDS || !tg[id].nvol) return false;
     *nsect = tg[id].nsect;
-    *path = tg[id].path;
-    return tg[id].fd;
+    *spec = tg[id].spec;
+    return true;
+}
+
+int ncr_drive_io(int id, u32 sector, u8 *b, bool write)
+{
+    if (id < 0 || id >= NIDS || !tg[id].nvol || sector >= tg[id].nsect) return 2;
+    return sect_io(&tg[id], sector, b, write);
+}
+
+/* Whether the file holding a sector is read only. */
+bool ncr_drive_ro(int id, u32 sector)
+{
+    if (id < 0 || id >= NIDS) return true;
+    const struct target *t = &tg[id];
+    if (t->parts && sector < 2) return false;
+    for (int i = 0; i < t->nvol; i++)
+        if (sector >= t->v[i].first && sector - t->v[i].first < t->v[i].nsect) return t->v[i].ro;
+    return true;
 }
 
 void ncr_init(void)
 {
-    for (int i = 0; i < NIDS; i++) tg[i].fd = -1;
     ncr_reset();
 }
 
@@ -503,7 +630,7 @@ void ncr_report(void)
     u32 r = 0, w = 0;
     bool any = false;
     for (int i = 0; i < NIDS; i++)
-        if (tg[i].fd >= 0) { any = true; r += tg[i].reads; w += tg[i].writes; }
+        if (tg[i].nvol) { any = true; r += tg[i].reads; w += tg[i].writes; }
     if (any) fprintf(stderr, "scsi: %u sector reads, %u sector writes\n", r, w);
     if (any && g_log_io)
         fprintf(stderr, "scsi: %llu DMA bytes, %llu bus and status reads\n", (unsigned long long)dma_bytes,

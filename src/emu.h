@@ -118,27 +118,30 @@ void audio_mux(u8 v);        /* analogue multiplexer latch written */
 void audio_shutdown(void);
 
 /* ---- ssdcc.c ---- */
-bool ssdcc_attach(int unit, const char *path); /* units 0-1 floppies, 2-3 SCSI disks */
+bool ssdcc_attach(int unit, const char *path); /* floppy units 0-1 */
 bool ssdcc_present(void);    /* card answers only when an image is attached */
 u8 ssdcc_read(u32 addr);
 void ssdcc_write(u32 addr, u8 v);
 void ssdcc_reset(void);
 void ssdcc_report(void);
-int ssdcc_unit_number(const char *name); /* "fd0".. "hd1" -> 0..3, else -1 */
+int ssdcc_unit_number(const char *name); /* "fd0", "fd1" -> 0, 1, else -1 */
 bool ssdcc_busy(void);       /* in the middle of a command */
-bool ssdcc_change(int unit, const char *path, char *msg, size_t len); /* path NULL = eject */
-void ssdcc_cold_reset(void); /* apply held SCSI disk changes */
+bool ssdcc_change(int unit, const char *path, char *msg, size_t len); /* floppy; path NULL = eject */
+void ssdcc_cold_reset(void); /* read the SCSI partition table again */
 void ssdcc_status(char *buf, size_t len);
 void ssdcc_set_irq_level(int level); /* INT LEVEL strap for EIRQ1; 0 = not linked */
 int ssdcc_irq(void);         /* level of a pending EIRQ1, else 0 */
 void ssdcc_int_ack(int level); /* CPU acknowledged an interrupt at this level */
-void ssdcc_use_drive(bool hd0, bool hd1); /* map /h0, /h1 through the SCSI ID 0 drive's table */
+void ssdcc_use_drive(bool drive0); /* fit the card; drive0: /h0, /h1 from the ID 0 drive's table */
 
 /* ---- ncr5380.c: memory board SCSI ---- */
 void ncr_init(void);
 void ncr_set_present(bool fitted); /* the memory board is fitted */
 bool ncr_present(void);
-bool ncr_attach(int id, const char *path); /* whole-drive image of 512-byte sectors */
+bool ncr_attach(int id, const char *spec); /* whole-drive image, or "parts:A,B,..." volume files */
+bool ncr_drive(int id, u32 *nsect, const char **spec); /* false: no drive at id */
+int ncr_drive_io(int id, u32 sector, u8 *buf, bool write); /* 0 ok, 1 write protected, 2 error */
+bool ncr_drive_ro(int id, u32 sector);
 bool ncr_read(u32 addr, u8 *v);    /* false: bus error (wait window with no DRQ) */
 bool ncr_write(u32 addr, u8 v);
 void ncr_reset(void);

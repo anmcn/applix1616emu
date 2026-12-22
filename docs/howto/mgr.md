@@ -135,7 +135,7 @@ Then boot it and run MGR from `/h0/mgr`. The boot screen shows "Loading
 prompt is `/rd>`:
 
 ```sh
-./build/emu1616 --hd0 $M/h0.img --serial-a mouse
+./build/emu1616 --scsi 0=parts:$M/h0.img --serial-a mouse
 ```
 
 ```

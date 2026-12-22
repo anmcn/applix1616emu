@@ -319,16 +319,17 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
   upper data lane. `$FFDF00` (output) and `$FFDF30` (input) are the same data
   registers through the wait state generator: the SCSI PAL holds /DTACK until
   the 5380 asserts DRQ. `$FFDF80` and `$FFDFB0` do the same and also assert
-  /EOP, which ends a DMA transfer. The 5380 is present whenever the memory
-  board is: with expansion RAM (`--ram-exp` 1 or more), or with a drive
-  (`--scsi`) and no RAM. The SCSI part decodes its addresses on its own
-  (a086 `howitworks.doc`, 2.6), and the board's base address PAL enables RAM
-  only for the banks its switches select; the construction notes run the
-  board with the 1616's MEM strap at 0 MB. So `--ram-exp 0 --scsi 0=...` is
-  a board with no RAM mapped and the on-board RAM at `$000000`, and `/s0`
-  works (checked by booting a drive built by `tools/mksysdisk.sh`). With
-  neither, the addresses bus error, which is how the driver's `isthere()`
-  test finds no board.
+  /EOP, which ends a DMA transfer. The 5380 is present whenever the memory board
+  is: with expansion RAM (`--ram-exp` 1 or more), or with a drive (`--scsi`) and
+  no RAM. `--no-memory-board` (with `--ram-exp 0`) leaves the board out, for a
+  machine whose drives are reached through the SSDCC only. The SCSI part decodes
+  its addresses on its own (a086 `howitworks.doc`, 2.6), and the board's base
+  address PAL enables RAM only for the banks its switches select; the
+  construction notes run the board with the 1616's MEM strap at 0 MB. So
+  `--ram-exp 0 --scsi 0=...` is a board with no RAM mapped and the on-board RAM
+  at `$000000`, and `/s0` works (checked by booting a drive built by
+  `tools/mksysdisk.sh`). With neither, the addresses bus error, which is how the
+  driver's `isthere()` test finds no board.
 - **5380 model.** Initiator only; the driver selects without arbitrating. DRQ
   is set when DMA mode is on, a transfer has been started (register 5 for send,
   register 7 for initiator receive), the target asserts REQ in a phase that
@@ -349,9 +350,20 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
   with wait states and 3 without, and warns that Adaptec controllers fail with
   read wait states. The emulator has no transfer timing, so the speed gain
   does not show.
-- **Targets.** `--scsi ID=IMG`, repeatable. Each image is a whole drive of
-  512-byte sectors, written in place; a read-only file answers writes with
-  CHECK CONDITION (data protect). LUN 0 only. Commands: TEST UNIT READY,
+- **Targets.** `--scsi ID=IMG`, repeatable, one drive per ID on the bus the
+  two cards share. IMG is a whole drive of 512-byte sectors with its
+  partition table, written in place. `parts:A,B,...` builds a drive from
+  volume files instead, one file system image each (1 KB blocks), as
+  partitions 0, 1 and so on: sectors 0 and 1 hold a table made at start-up
+  in `mkscsi`'s form (each start, then one more entry at the end of the
+  drive), and each volume follows the one before it from sector 2. Writes
+  to the table are kept in memory only, with a warning; writes to a volume
+  go to its file. At most 14 volumes (the SSDCC's units 2 to 15) and 1 GB
+  (21-bit starts); a warning past four, the number `scsidvr.mrd` reads. A
+  single file without a table (first start not sector 2) gets a warning
+  that names the `parts:` form. A comma cannot be part of a volume's file
+  name. A read-only file answers writes with CHECK CONDITION (data
+  protect). LUN 0 only. Commands: TEST UNIT READY,
   REZERO, REQUEST SENSE (four-byte form for length 0, else extended), FORMAT
   UNIT, READ and WRITE (6 and 10), SEEK, INQUIRY, MODE SELECT (data ignored),
   MODE SENSE (6), START/STOP, PREVENT/ALLOW, READ CAPACITY and VERIFY. FORMAT
@@ -377,8 +389,8 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
   from the driver source.
 - **Same disk through the SSDCC.** The SSDCC's SCSI port and the memory
   board share the cable, so the drive on ID 0 is also the SSDCC's hard disk.
-  Unless `--hd0` or `--hd1` give images of their own, `--scsi 0=FILE` fits the
-  card and maps `/h0` and `/h1` to partitions 0 and 1 of the drive, reading
+  `--scsi 0=` fits the card and maps `/h0` and `/h1` to partitions 0 and 1
+  of the drive, reading
   the table at start-up, at a cold reset and on `DCC_NEWDISK` (details in
   `docs/ssdcc-hard-disk.md`, "The emulator today"). That is how a machine
   with both cards boots: the ROM boots from `/h0` through the SSDCC, loads
@@ -386,7 +398,11 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
   the same partition. `scsi.doc` (section 1.4) warns that writing to a
   partition through both `/h0` and `/s0` corrupts it, and suggests
   `assign /h0 /s0` in `autoexec.shell`; the emulator, like the hardware,
-  does not stop it. A whole-drive image given to `--hd0` gets a warning.
+  does not stop it. Both cards are ID 6 on the bus: the SSDCC's own ID
+  defaults to `$40`, and the memory board driver (`ssrom/scsi.c`) selects
+  with the target's bit alone. Neither arbitrates or reselects, so the
+  shared ID never meets itself on the bus. There is no option for separate
+  buses (open item 12).
 - Not modelled: arbitration, reselection, target mode, the 5380 interrupt and
   parity, transfer time, and disk changes through the control socket.
 
@@ -425,19 +441,22 @@ The SSDCC (the 1617 disk co-processor card) is emulated at its command level
 not modelled: the emulator answers the byte protocol that the OS driver
 (`ksrc/ssrom/ssdddvr.c`, `ssddfns.as`) speaks, from image files.
 
-- Options `--fd0`, `--fd1` (units 0 and 1, `/f0` and `/f1`) and `--hd0`,
-  `--hd1` (units 2 and 3, `/h0` and `/h1`). An image is a flat file of 1 KB
-  logical blocks; the floppy collection's `.raw` files (819,200 bytes, 800
-  blocks) load as they are, once unzipped. Without `--hd0` or `--hd1`, a
-  whole-drive image on `--scsi 0=` serves those units instead ("Memory
-  board SCSI").
+- Options `--fd0`, `--fd1` (units 0 and 1, `/f0` and `/f1`). An image is a
+  flat file of 1 KB logical blocks; the floppy collection's `.raw` files
+  (819,200 bytes, 800 blocks) load as they are, once unzipped. Units 2 and
+  3 (`/h0` and `/h1`) are partitions 0 and 1 of the drive on SCSI ID 0, as
+  on the real card ("Memory board SCSI"). A single file system image is
+  attached as `--scsi 0=parts:FILE`, two as `--scsi 0=parts:H0,H1`. The
+  earlier `--hd0` and `--hd1` options, and `hd0` and `hd1` in config files,
+  now fail with a message that gives this form.
 - `--ssdcc-irq LEVEL` links the card's EIRQ1 to a 68000 level (1, 5, 6 or
   7), as the INT LEVEL strap does. 1616/OS polls the card and needs none;
   Minix needs level 1 (`docs/ssdcc-emulation.md`, "The emulator today").
-- The card answers at `$FFFFC0`-`$FFFFDF` (odd lane) only when at least one
-  unit is given, as an image or as `empty` (the card fitted, nothing in that
-  unit). Without one the OS's presence probe takes a bus error and no disk
-  devices are installed, as on a machine without the card.
+- The card answers at `$FFFFC0`-`$FFFFDF` (odd lane) only when a floppy unit is
+  given, as an image or as `empty` (the card fitted, nothing in that unit), when
+  there is a drive on SCSI ID 0, or when there are drives and no memory board.
+  Without one the OS's presence probe takes a bus error and no disk devices are
+  installed, as on a machine without the card.
 - Images larger than 65,536 blocks are cut to that size with a warning: block
   numbers are 16 bits in the card protocol and in the root block.
 - Writes go straight to the image file. An image without write permission is
@@ -520,10 +539,11 @@ commands run between instructions without locks.
   root block and compares its random number and date, so a new disk is seen
   at the next access. A change made while the old disk still has an unwritten
   bitmap gives the OS's own "Device swapped, write still pending!" warning.
-- A hard disk change (`hd0`, `hd1`) is held until `reset cold`. The OS reads
-  the bitmap of a fixed disk only at start-up (SCSI supplement, section 2),
-  and a warm reset does not install the drivers again, so a live change would
-  leave the OS working from the old disk's bitmap.
+- Hard disks are SCSI drives (`scsi0` to `scsi7`), which change with the
+  power off: `set scsi0 ...` waits for the power cycle at `reset cold`. The
+  OS reads the bitmap of a fixed disk only at start-up (SCSI supplement,
+  section 2), and a warm reset does not install the drivers again, so a live
+  change would leave the OS working from the old disk's bitmap.
 - A change waits while the card is in the middle of a command, so a block
   transfer never spans two images.
 - `reset cold` clears RAM and the CRTC, which makes the OS do a level 0 start;
@@ -578,8 +598,8 @@ control socket's `insert`, `eject`, `serial` and `set`, and the window's
 Ctrl+Shift+F12, all go through it, so they behave the same and `g_cfg` always
 says what is fitted now. It parses and checks the value before touching the
 machine, and returns "wait" while the SSDCC is busy, so a caller tries again
-next frame. Live settings are the SSDCC units (`fd0` to `hd1`, with `empty`
-to eject), `serial-a`, `serial-b` and `crt-blur`.
+next frame. Live settings are the SSDCC floppy units (`fd0`, `fd1`, with
+`empty` to eject), `serial-a`, `serial-b` and `crt-blur`.
 
 Every other setting is hardware that changes with the power off. `live_set()`
 stores it in `g_next`, the settings for the next power cycle (an empty value
@@ -831,3 +851,9 @@ Next: check the SCSI model against an image of a real drive (open item
     reader in C or a catalogue `disklib.py` writes in a simpler form. Checked
     under Xvfb only, by synthetic clicks and keys; the HiDPI size step (double
     at 1400 pixels high) is a guess, untried on a real high-density screen.
+    The browser sets a path setting to the one file chosen, so a `parts:`
+    list for a SCSI drive is typed in the field.
+12. **Separate SCSI buses.** The SSDCC and the memory board are modelled on
+    one cable (`scsi.doc` describes them sharing it). A machine with each
+    card on its own cable would need a target list for the SSDCC alone (for
+    example `--ssdcc-scsi ID=IMG`); no such machine is known.

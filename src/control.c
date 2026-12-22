@@ -7,7 +7,7 @@
  *
  * Commands:
  *   status                 emulated time and each SSDCC unit
- *   insert UNIT PATH       UNIT is fd0, fd1, hd0 or hd1; PATH should be absolute
+ *   insert UNIT PATH       UNIT is fd0 or fd1; PATH should be absolute
  *   eject UNIT
  *   reset [cold]           reset button, or power cycle (clears RAM; restarts
  *                          the emulator if power-on settings were changed)
@@ -15,7 +15,7 @@
  *   mouse DX DY [BUTTONS]  move the serial mouse
  *   serial a|b SPEC|unplug plug a device into a serial port, or pull the cable
  *   get [KEY]              settings as "key = value" lines (config.h), or one
- *   set KEY VALUE          change a live setting (fd0..hd1, serial-a/b, crt-blur)
+ *   set KEY VALUE          change a live setting (fd0, fd1, serial-a/b, crt-blur)
  *                          at once; any other at the next power cycle
  *   save PATH              write the current settings as a config file
  *   panel open|close       show or hide the window's settings panel
@@ -118,7 +118,7 @@ static bool run_command(struct client *c, char *line)
     while (rest && (*rest == ' ' || *rest == '\t')) rest++;
 
     if (!verb || !strcmp(verb, "help")) {
-        reply(c, "ok\nstatus\ninsert fd0|fd1|hd0|hd1 PATH\neject fd0|fd1|hd0|hd1\nreset [cold]\ntype TEXT\n"
+        reply(c, "ok\nstatus\ninsert fd0|fd1 PATH\neject fd0|fd1\nreset [cold]\ntype TEXT\n"
                  "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\nget [KEY]\nset KEY VALUE\nsave PATH\npanel open|close\n");
     } else if (!strcmp(verb, "status")) {
         int n = snprintf(out, sizeof out, "ok\ntime: %.3f s\nkeys queued: %zu\n", (double)emu_now() / CPU_HZ,
@@ -128,7 +128,7 @@ static bool run_command(struct client *c, char *line)
     } else if (!strcmp(verb, "insert") || !strcmp(verb, "eject")) {
         bool ins = verb[0] == 'i';
         int u = unit ? ssdcc_unit_number(unit) : -1;
-        if (u < 0) { reply(c, "error: unit must be fd0, fd1, hd0 or hd1\n"); return true; }
+        if (u < 0) { reply(c, "error: unit must be fd0 or fd1 (hard disks change with the power off: set scsiN)\n"); return true; }
         if (ins && (!rest || !*rest)) { reply(c, "error: insert needs a path\n"); return true; }
         if (!ins && rest && *rest) { reply(c, "error: eject takes only a unit\n"); return true; }
         live_result r = live_set(unit, ins ? rest : "empty", msg, sizeof msg);

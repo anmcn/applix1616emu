@@ -104,8 +104,8 @@ not depend on across the call.
   character driver table that follows the buffers. Nothing is reported.
 - **Versions:** V4.5a. V4.7a sizes the buffers from the root blocks, which
   removed this defect and introduced D6 and D7.
-- **Status:** emulated as is. The emulator warns when a `--hd0` or `--hd1`
-  image is larger than its partition's limit.
+- **Status:** emulated as is. The emulator warns when the partition it maps
+  to `/h0` or `/h1` is larger than that unit's limit.
 - **Suggested fix:** in `newdisk()`, refuse a root block whose bitmap does
   not fit the driver's buffer, or size the buffers from the root blocks at
   start-up as the later `ssdddvr.c` does.

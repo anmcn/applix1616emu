@@ -2,12 +2,12 @@
 
 usage: control_test.py SERIAL_PORT CONTROL_SOCKET IMAGE_A01 IMAGE_A13
 
-The emulator runs with the SSDCC fitted (fd0 and hd0 empty), serial A on TCP
+The emulator runs with the SSDCC fitted (fd0 empty, no SCSI drive), serial A on TCP
 and --control. With a disk controller fitted the OS keeps the console on the
 video display, so commands are typed through the control socket and their
 output and errors redirected to serial A (">sa: }sa:"). Every disk change goes
 through tools/emu1616ctl. Floppy changes must be seen by the OS without a
-reset; a hard disk change must wait for "reset cold".
+reset; hard disks are SCSI drives, which change only at a power cycle.
 """
 import os
 import re
@@ -108,17 +108,11 @@ ctl("insert", "fd0", "/nonexistent/disk.raw", expect_ok=False)
 ctl("insert", "zz0", a01, expect_ok=False)
 ctl("frobnicate", expect_ok=False)
 
-# Hard disk: held until a cold reset, then installed as /h0 at start-up.
-msg = ctl("insert", "hd0", a13)
-if "next cold reset" not in msg:
-    fail("hd0 change was not held: " + msg)
+# Hard disk: not a live unit; a drive on SCSI ID 0 waits for the power cycle.
+ctl("insert", "hd0", a13, expect_ok=False)
+msg = ctl("set", "scsi0", "parts:" + a13)
+if "next power cycle" not in msg:
+    fail("scsi0 change was not held: " + msg)
 if "hd0: empty" not in status()[2]:
-    fail("hd0 changed before the reset")
-ctl("reset", "cold")
-wait_emulated(20)
-if "hd0: /" not in status()[2]:
-    fail("hd0 not attached after the cold reset")
-out = run("dir /h0", LISTED)
-if "epv1_7" not in out:
-    fail("A13 not listed as /h0 after the cold reset:\n" + out)
+    fail("hd0 changed before the power cycle")
 

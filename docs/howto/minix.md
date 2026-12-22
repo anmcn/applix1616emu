@@ -100,7 +100,8 @@ python3 tools/disklib.py ls $M/h1.img /etc      # rc, ttys, passwd, ...
    in as `root`, which has no password:
 
 ```sh
-./build/emu1616 --ram-exp 0 --hd0 $M/h0.img --hd1 $M/h1.img --ssdcc-irq 1
+./build/emu1616 --ram-exp 0 --no-memory-board --scsi 0=parts:$M/h0.img,$M/h1.img \
+    --ssdcc-irq 1
 ```
 
 ```
@@ -114,7 +115,8 @@ minix
 
 ```sh
 A='assign /minix /h0/minix\nassign /commands /h0/commands\n'
-./build/emu1616 --headless --ram-exp 0 --hd0 $M/h0.img --hd1 $M/h1.img \
+./build/emu1616 --headless --ram-exp 0 --no-memory-board \
+    --scsi 0=parts:$M/h0.img,$M/h1.img \
     --ssdcc-irq 1 --seconds 40 --keys-at 8 \
     --keys "${A}cd /minix/boot\nminix\n" --dump-fb $M/login.ppm
 ```

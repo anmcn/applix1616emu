@@ -118,7 +118,7 @@ done
 # First image: autoexec only builds mrdrivers.
 printf '%s\r\n' '/h0/sys/makemrd' > "$t/autoexec.shell"
 $disklib mkfs "$out/first.img" "$t" --blocks $SYS_BLOCKS --name system --boot "$boot" "${loads[@]}" > /dev/null
-timeout 120 "$emu" --headless --hd0 "$out/first.img" --seconds 30 > "$out/first.log" 2>&1
+timeout 120 "$emu" --headless --scsi 0="parts:$out/first.img" --seconds 30 > "$out/first.log" 2>&1
 $disklib get "$out/first.img" /mrdrivers "$t/mrdrivers" > /dev/null \
     || { echo "buildmrd did not write mrdrivers; see $out/first.log" >&2; exit 1; }
 rm "$out/first.img"

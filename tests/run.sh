@@ -89,6 +89,12 @@ $EMU --config "$T/cfg/s1.conf" --save-config "$T/cfg/s2.conf" 2>/dev/null
     { echo "FAIL settings: saved file does not read back the same"; exit 1; }
 grep -qx "scsi3 = $(pwd)/x.img" "$T/cfg/s1.conf" || { echo "FAIL settings: relative path not saved absolute"; exit 1; }
 ! $EMU --ram-exp 7 2>/dev/null || { echo "FAIL settings: out-of-range value accepted"; exit 1; }
+$EMU --scsi 2=parts:x.img,y.img --save-config "$T/cfg/s3.conf" 2>/dev/null
+grep -qx "scsi2 = parts:$(pwd)/x.img,$(pwd)/y.img" "$T/cfg/s3.conf" ||
+    { echo "FAIL settings: parts: volumes not saved absolute"; exit 1; }
+$EMU --hd0 x.img 2>&1 | grep -q "parts:" || { echo "FAIL settings: --hd0 without a hint"; exit 1; }
+! $EMU --no-memory-board --save-config "$T/cfg/s4.conf" 2>/dev/null ||
+    { echo "FAIL settings: no memory board with expansion RAM accepted"; exit 1; }
 timeout 60 $EMU --headless --control "$T/cfg/ctl" --seconds 100000 2>/dev/null &
 EPID=$!
 for _ in $(seq 50); do [ -S "$T/cfg/ctl" ] && break; sleep 0.1; done
@@ -213,13 +219,13 @@ else
 fi
 
 # 5. Control socket (tools/emu1616ctl): insert, swap and eject a floppy on a
-# running machine, and a hard disk change held until a cold reset.
+# running machine, and a SCSI drive change held for the power cycle.
 ZIP13=$SW/microbee-mspp/Collection_A/applix_a0013.zip
 if [ -f "$ZIP" ] && [ -f "$ZIP13" ] && command -v unzip >/dev/null; then
     unzip -q -o "$ZIP13" -d "$T"
     chmod 444 "$T/applix_a0013/applix_a0013.raw"
     PORT=$((20000 + ($$ + 1) % 20000))
-    timeout 120 $EMU --headless --serial-a "tcp:$PORT" --fd0 empty --hd0 empty --control "$T/ctl" \
+    timeout 120 $EMU --headless --serial-a "tcp:$PORT" --fd0 empty --control "$T/ctl" \
         --seconds 100000 >"$T/ctl.log" 2>&1 &
     EPID=$!
     rc=0
@@ -343,7 +349,20 @@ if [ -f "$A86" ] && [ -f "$A26" ] && [ -f "$B176" ] && command -v unzip >/dev/nu
     timeout 200 $EMU --headless --ram-exp 0 --fd0 "$BOOT" --scsi 0="$T/sd.img" \
         --serial-a "file:$T/s0.txt" --seconds 45 --keys-at 32 --keys 'dir /s1 >sa: }sa:\n' >/dev/null 2>&1
     grep -q "g2.xrel" "$T/s0.txt" || { echo "FAIL scsi: no /s1 with --ram-exp 0 (board without RAM)"; exit 1; }
-    echo "ok   memory board SCSI: MRD install, /s0 and /s1, wait state copy, same drive as /h1, no RAM ($(grep '^scsi: .*sector' "$T/s.log" | sed 's/scsi: //'))"
+    # The same drive from volume files (--scsi 0=parts:A,B): the copy lands in B's file.
+    unzip -q -o "$A26" -d "$T"
+    unzip -q -o "$B176" -d "$T"
+    V0="$T/applix_a0026/applix_a0026.raw" V1="$T/applix_176/applix_176.raw"
+    chmod 644 "$V0" "$V1"
+    timeout 200 $EMU --headless --fd0 "$BOOT" --scsi 0="parts:$V0,$V1" --serial-a "file:$T/sp.txt" --seconds 60 \
+        --keys-at 32 \
+        --keys 'sdriver rw ww\ncopy /s1/grep.xrel /s0/g.xrel\ncopy /s0/g.xrel /s1/g2.xrel\ndir /s1 >sa: }sa:\ndir /h1 >sa: }sa:\n' \
+        >/dev/null 2>&1
+    grep -q "Device: /h1 " "$T/sp.txt" && [ "$(grep -c g2.xrel "$T/sp.txt")" -eq 2 ] ||
+        { echo "FAIL scsi: parts: drive, /s1 and /h1 do not both show g2.xrel"; exit 1; }
+    $DL get "$V1" /g2.xrel "$T/gotp" >/dev/null && cmp -s "$T/want" "$T/gotp" ||
+        { echo "FAIL scsi: parts: copy not in the second volume file"; exit 1; }
+    echo "ok   memory board SCSI: MRD install, /s0 and /s1, wait state copy, same drive as /h1, no RAM, volume files ($(grep '^scsi: .*sector' "$T/s.log" | sed 's/scsi: //'))"
 else
     echo "skip memory board SCSI test (A86, A26 or B176 zip not present)"
 fi
@@ -389,7 +408,7 @@ if [ -f "$B067" ] && [ -f "$B069" ]; then
         { echo "FAIL Minix: expected 5 missing sources (ar, make, true, prof, stevie)"; exit 1; }
     $DL ls "$X/h1.img" /etc/ttys | grep -q ' 4 ' || { echo "FAIL Minix: /etc/ttys not on the root"; exit 1; }
     A='assign /minix /h0/minix\nassign /commands /h0/commands\n'
-    timeout 200 $EMU --headless --ram-exp 0 --hd0 "$X/h0.img" --hd1 "$X/h1.img" --ssdcc-irq 1 --seconds 40 \
+    timeout 200 $EMU --headless --ram-exp 0 --no-memory-board --scsi 0="parts:$X/h0.img,$X/h1.img" --ssdcc-irq 1 --seconds 40 \
         --keys-at 8 --keys "${A}cd /minix/boot\nminix\n" --dump-fb "$T/minix.ppm" 2>/dev/null
     check_screen minix "$T/minix.ppm" 0 "Minix login"
     echo "ok   Minix: root built by disklib mkminix, boots to login with the SSDCC interrupt"
