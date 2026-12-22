@@ -133,7 +133,7 @@ The driver adds an `sseg` command to the shell:
 | 16 | 640 x 350 | 4 |
 
 Programs choose with `tinit(mode)`; the installer and the demos stay in the
-current mode unless asked (`ssegxmp 16` asks for mode 16). Modes 12 and 16
+current mode unless asked (`ssegxmp -16` asks for mode 16). Modes 12 and 16
 are SSEG's EGA modes: they need at least 64 KB of video RAM, and a monitor
 that can show 350 lines. They set the CRTC's "EGA bit", which on a board
 with the MGR PAL selects MGR's mode; in the emulator the picture then shows
@@ -175,6 +175,8 @@ The 2.7 driver also reads `SAVERNAME`, `SAVERTIME` and `SAVERKEY`, and the
 sample `GenSaver` reads `GENSAVER` (a command line to run as the saver).
 Their meanings are in appendix E of the 2.7 manual, which is not among the
 disks found; the release 2 manual on a055 predates them.
+
+Step-by-step setup: `docs/howto/sseg.md`.
 
 ## Minix (b066 to b069)
 
