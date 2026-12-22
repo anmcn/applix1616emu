@@ -96,6 +96,8 @@ settings in `environ`:
 `mgr -m FILE` reads the mouse from another port. Alt+M (upper case M)
 disconnects MGR from the mouse and connects it again.
 
+Step-by-step setup: `docs/howto/mgr.md`.
+
 ## SSEG (Sixteen Sixteen Enhanced Graphics)
 
 Conal Walsh's windowing graphics library, a memory resident driver used by
