@@ -39,6 +39,7 @@ static u64 trace_from;
 static u64 break_after;
 static u32 disasm_lo, disasm_hi;
 static u32 dump_addr, dump_len;
+static const char *dump_ram;
 
 /* Scripted typing: ASCII to XT (set 1) scan codes, with shift for capitals and symbols. */
 static const char *kb_plain = "\0\0001234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
@@ -233,7 +234,8 @@ static void usage(const char *a0)
             "  --watch ADDR                log CPU writes to the long at ADDR (hex)\n"
             "  --log-rom-writes            log the first write to each ROM address (writes there are lost)\n"
             "  --break-after CYCLES        only honour --break after this many cycles\n"
-            "  --dump-mem ADDR             print 128 bytes of memory at exit (hex address)\n",
+            "  --dump-mem ADDR             print 128 bytes of memory at exit (hex address)\n"
+            "  --dump-ram FILE             write $000000-$47FFFF (all RAM; $FF where none) to FILE at exit\n",
             a0);
 }
 
@@ -359,6 +361,7 @@ int main(int argc, char **argv)
         else if (OPT("--watch")) { u32 w = (u32)strtoul(n, NULL, 16); bus_watch(w, w + 4); }
         else if (OPT("--break-after")) break_after = strtoull(n, NULL, 0);
         else if (OPT("--dump-mem")) { dump_addr = (u32)strtoul(n, NULL, 16); dump_len = 128; }
+        else if (OPT("--dump-ram")) dump_ram = n;
         else { usage(argv[0]); return 2; }
     }
     if (expmb < 0 || expmb > 4) { fprintf(stderr, "--ram-exp must be 0 to 4\n"); return 2; }
@@ -513,6 +516,14 @@ int main(int argc, char **argv)
             for (u32 i = 0; i < 16; i++) fprintf(stderr, " %02x", bus_peek8(a + i));
             fputc('\n', stderr);
         }
+    if (dump_ram) {
+        FILE *f = fopen(dump_ram, "wb");
+        if (!f) fprintf(stderr, "cannot write %s\n", dump_ram);
+        else {
+            for (u32 a = 0; a < 0x480000; a++) fputc(bus_peek8(a), f);
+            fclose(f);
+        }
+    }
     if (dump && !video_write_ppm(dump)) fprintf(stderr, "cannot render display to %s\n", dump);
     ssdcc_report();
     ncr_report();
