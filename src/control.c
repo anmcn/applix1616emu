@@ -9,12 +9,14 @@
  *   status                 emulated time and each SSDCC unit
  *   insert UNIT PATH       UNIT is fd0, fd1, hd0 or hd1; PATH should be absolute
  *   eject UNIT
- *   reset [cold]           reset button, or power cycle (clears RAM)
+ *   reset [cold]           reset button, or power cycle (clears RAM; restarts
+ *                          the emulator if power-on settings were changed)
  *   type TEXT              type on the keyboard; \n is Return, \\ a backslash
  *   mouse DX DY [BUTTONS]  move the serial mouse
  *   serial a|b SPEC|unplug plug a device into a serial port, or pull the cable
  *   get [KEY]              settings as "key = value" lines (config.h), or one
  *   set KEY VALUE          change a live setting (fd0..hd1, serial-a/b, crt-blur)
+ *                          at once; any other at the next power cycle
  *   save PATH              write the current settings as a config file
  *   panel open|close       show or hide the window's settings panel
  *   help
@@ -175,8 +177,11 @@ static bool run_command(struct client *c, char *line)
         for (size_t i = 0; i < n; i++) {
             if (unit && strcmp(unit, t[i].key)) continue;
             char v[1100];
+            char nv[1100];
             config_format(&g_cfg, &t[i], v, sizeof v);
-            len += (size_t)snprintf(big + len, sizeof big - len, "%s = %s\n", t[i].key, v);
+            config_format(&g_next, &t[i], nv, sizeof nv);
+            len += (size_t)snprintf(big + len, sizeof big - len, strcmp(v, nv) ? "%s = %s  # next power cycle: %s\n"
+                                                                              : "%s = %s\n", t[i].key, v, nv);
             if (len >= sizeof big) { len = sizeof big - 1; break; }
         }
         reply(c, big);
@@ -191,7 +196,7 @@ static bool run_command(struct client *c, char *line)
         char p[LINEMAX];
         snprintf(p, sizeof p, "%s%s%s", unit ? unit : "", rest && *rest ? " " : "", rest ? rest : "");
         if (!*p) { reply(c, "error: save PATH\n"); return true; }
-        bool ok = config_save(&g_cfg, p, msg, sizeof msg);
+        bool ok = config_save(&g_next, p, msg, sizeof msg);
         snprintf(out, sizeof out, ok ? "ok\nsettings written to %.900s\n" : "error: %s\n", ok ? p : msg);
         reply(c, out);
     } else if (!strcmp(verb, "panel")) {
@@ -201,8 +206,14 @@ static bool run_command(struct client *c, char *line)
     } else if (!strcmp(verb, "reset")) {
         bool cold = unit && !strcmp(unit, "cold");
         if (unit && !cold) { reply(c, "error: reset takes \"cold\" or nothing\n"); return true; }
+        if (cold && live_pending() && !config_check(&g_next, msg, sizeof msg)) {
+            snprintf(out, sizeof out, "error: new settings: %s\n", msg);
+            reply(c, out);
+            return true;
+        }
         emu_request_reset(cold);
-        reply(c, cold ? "ok\ncold reset\n" : "ok\nwarm reset\n");
+        reply(c, !cold ? "ok\nwarm reset\n" : live_pending() ? "ok\npower cycle with the new settings\n"
+                                                             : "ok\ncold reset\n");
     } else {
         snprintf(out, sizeof out, "error: unknown command \"%.100s\" (try help)\n", verb);
         reply(c, out);

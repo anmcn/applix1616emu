@@ -565,19 +565,34 @@ so a new setting is one table entry plus the code that uses it.
 - `--save-config NAME` writes the settings (file and options combined) and
   exits. The file lists every setting by group, with the defaults commented
   out, and has absolute paths. It is written to a temporary file and renamed.
-- The control socket's `get [KEY]` lists the running machine's settings,
-  `set KEY VALUE` changes one, and `save PATH` writes them as a config file.
+- The control socket's `get [KEY]` lists the running machine's settings
+  (with `# next power cycle: VALUE` after one that is changed for then),
+  `set KEY VALUE` changes one, and `save PATH` writes the settings for the
+  next power cycle as a config file.
 
 #### Live changes
 
 `live_set()` in `src/live.c` is the one way to change a running machine. The
 control socket's `insert`, `eject`, `serial` and `set`, and the window's
 Ctrl+Shift+F12, all go through it, so they behave the same and `g_cfg` always
-says what is fitted now (`save` then writes the machine as it is). It parses
-and checks the value before touching the machine, refuses settings that only
-take effect at power on, and returns "wait" while the SSDCC is busy, so a
-caller tries again next frame. Live settings are the SSDCC units (`fd0` to
-`hd1`, with `empty` to eject), `serial-a`, `serial-b` and `crt-blur`.
+says what is fitted now. It parses and checks the value before touching the
+machine, and returns "wait" while the SSDCC is busy, so a caller tries again
+next frame. Live settings are the SSDCC units (`fd0` to `hd1`, with `empty`
+to eject), `serial-a`, `serial-b` and `crt-blur`.
+
+Every other setting is hardware that changes with the power off. `live_set()`
+stores it in `g_next`, the settings for the next power cycle (an empty value
+restores the default); live changes go to both. A power cycle (`reset cold`,
+Ctrl+Shift+F11, the panel's button) with a power-on setting changed checks
+`g_next` with `config_check()`, gives back the host's resources (window,
+sound, control socket, serial ports, with a tty's settings restored) and
+runs the emulator again in the same process (`execvp`) with `g_next` as
+options (`config_argv()`). Rebuilding from the options reuses the start-up
+path instead of a second way to tear down and rebuild every device. Test and
+debug options (`--seconds`, `--keys`, ...) are not carried. With nothing
+changed, a power cycle is the cold reset it was. If `g_next` fails the check
+(`rom-h` without `rom-l`), the control socket refuses `reset cold`, the panel
+shows the error, and Ctrl+Shift+F11 does a plain cold reset and logs why.
 
 #### Front ends
 
@@ -586,13 +601,16 @@ The window has a settings panel, drawn over the screen with Nuklear
 new system dependency). Ctrl+Shift+F9 opens and closes it, as does the
 control socket's `panel open|close`, which scripts use.
 
-- **Layout from the table.** `src/panel_nuklear.c` gives each live setting a
-  row chosen by its value type: a choice of words is a drop-down, applied at
-  once; a path or device spec is a text field with Apply (or Return) and
-  Eject or Unplug. Rows are grouped as in the table and the help text's first
-  line is the tooltip, so a new live setting appears without panel code.
-  Power-on settings are listed under a fold, Save writes every setting to a
-  path or profile name, and Reset and Power cycle send the reset request.
+- **Layout from the table.** `src/panel_nuklear.c` gives each setting a row
+  chosen by its value type: on/off and a choice of words are drop-downs
+  (with `auto` where allowed), applied at once; anything else is a text field
+  with Apply (or Return), and a live disk or port also has Eject or Unplug.
+  Rows are grouped as in the table and the help text's first line is the
+  tooltip, so a new setting appears without panel code. Live settings come
+  first; power-on settings are under a fold and take effect at the next power
+  cycle, whose button then reads "Power cycle (new settings)". Save writes the
+  next power cycle's settings to a path or profile name. Reset and Power
+  cycle send the reset request.
   Changes go through `live_set()`; a disk change that has to wait for the
   SSDCC is retried each frame.
 - **Input.** While the panel is shown it gets every key and mouse event; the
@@ -798,10 +816,8 @@ Next: check the SCSI model against an image of a real drive (open item
     DTR, RTS, DCD, CTS and break need a check on a real port (a loopback
     plug, see "Host serial ports"). Not modelled: receiving a break, and
     parity and framing errors.
-11. **Settings panel.** Built for live settings (see "Front ends"). Not yet:
-    editing power-on settings in the panel (a page that saves them and power
-    cycles the machine), and choosing disk images other than by typing a path
-    (a browser over the disk library, or a native file dialog such as
-    tinyfiledialogs). Checked under Xvfb only, by synthetic clicks and keys;
-    the HiDPI size step (double at 1400 pixels high) is a guess, untried on a
-    real high-density screen.
+11. **Settings panel.** Built (see "Front ends"). Not yet: choosing disk images
+    other than by typing a path (a browser over the disk library, or a native
+    file dialog such as tinyfiledialogs). Checked under Xvfb only, by synthetic
+    clicks and keys; the HiDPI size step (double at 1400 pixels high) is a
+    guess, untried on a real high-density screen.

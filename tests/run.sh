@@ -95,13 +95,22 @@ for _ in $(seq 50); do [ -S "$T/cfg/ctl" ] && break; sleep 0.1; done
 C="tools/emu1616ctl -s $T/cfg/ctl"
 rc=0
 { $C set crt-blur soft >/dev/null && [ "$($C get crt-blur)" = "crt-blur = soft" ] &&
-  ! $C set ram-exp 2 2>/dev/null && ! $C set crt-blur auto 2>/dev/null &&
-  $C serial b unplug >/dev/null && $C save "$T/cfg/live.conf" >/dev/null &&
-  grep -qx 'crt-blur = soft' "$T/cfg/live.conf" && grep -qx 'serial-b = unplugged' "$T/cfg/live.conf"; } || rc=1
+  ! $C set crt-blur auto 2>/dev/null && ! $C set ram-exp 9 2>/dev/null &&
+  $C serial b unplug >/dev/null && $C set ram-exp 2 >/dev/null &&
+  [ "$($C get ram-exp)" = "ram-exp = 4  # next power cycle: 2" ] &&
+  $C save "$T/cfg/live.conf" >/dev/null && grep -qx 'crt-blur = soft' "$T/cfg/live.conf" &&
+  grep -qx 'serial-b = unplugged' "$T/cfg/live.conf" && grep -qx 'ram-exp = 2' "$T/cfg/live.conf"; } ||
+    rc=1
+# A power cycle with a power-on setting changed runs the emulator again (same
+# process) with the new settings and keeps the live ones.
+[ "$rc" -ne 0 ] || $C reset cold >/dev/null || rc=2
+for _ in $(seq 50); do [ "$($C get ram-exp 2>/dev/null)" = "ram-exp = 2" ] && break; sleep 0.1; done
+[ "$rc" -ne 0 ] || { [ "$($C get ram-exp)" = "ram-exp = 2" ] && [ "$($C get crt-blur)" = "crt-blur = soft" ] &&
+    [ "$($C get serial-b)" = "serial-b = unplugged" ] && kill -0 $EPID; } || rc=3
 kill $EPID 2>/dev/null || true
 wait $EPID 2>/dev/null || true
-[ "$rc" -eq 0 ] || { echo "FAIL settings: control socket get, set or save"; exit 1; }
-echo "ok   settings: config file boot, save round trip, live get, set and save"
+[ "$rc" -eq 0 ] || { echo "FAIL settings: control socket get, set, save or power cycle (step $rc)"; exit 1; }
+echo "ok   settings: config file boot, save round trip, live get, set and save, power cycle with new settings"
 
 # 1c. Sound: the start-up beep reaches the audio output with the right pitch.
 for spec in 68000:1378 68010:2756; do

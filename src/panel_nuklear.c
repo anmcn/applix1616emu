@@ -1,8 +1,8 @@
 /* Settings panel with Nuklear (vendor/nuklear, panel.h). The layout comes
- * from the settings table (config.h): each live setting gets a widget chosen
- * by its value type, and changes go through live_set(), like the control
- * socket's. Power-on settings are listed, and Save writes them all as a
- * config file. Nothing here touches the emulated machine directly except the
+ * from the settings table (config.h): each setting gets a widget chosen by
+ * its value type, and changes go through live_set(), like the control
+ * socket's: live settings change at once, power-on settings at the next
+ * power cycle. Save writes them all as a config file. Nothing here touches the emulated machine directly except the
  * reset request. */
 #include <stdio.h>
 #include <string.h>
@@ -27,7 +27,7 @@ static SDL_Renderer *ren;
 static struct nk_context *ctx;
 static float ui; /* 1, or 2 on a large screen */
 static char edit[MAXSET][VALMAX];           /* text being edited, per setting */
-static const char *words[MAXSET][MAXWORDS]; /* CFG_ENUM choices, per setting */
+static const char *words[MAXSET][MAXWORDS]; /* CFG_ENUM and CFG_BOOL choices, per setting ("auto" first if allowed) */
 static char wordbuf[MAXSET][128];
 static int nwords[MAXSET];
 static char save_name[VALMAX] = "default";
@@ -54,8 +54,9 @@ bool panel_init(SDL_Window *w, SDL_Renderer *r)
     size_t n;
     const cfg_setting *t = config_settings(&n);
     for (size_t i = 0; i < n && i < MAXSET; i++) {
-        if (t[i].type != CFG_ENUM) continue;
-        snprintf(wordbuf[i], sizeof wordbuf[i], "%s", t[i].values);
+        if (t[i].type != CFG_ENUM && t[i].type != CFG_BOOL) continue;
+        snprintf(wordbuf[i], sizeof wordbuf[i], "%s%s", t[i].flags & CFG_AUTO ? "auto|" : "",
+                 t[i].type == CFG_BOOL ? "off|on" : t[i].values);
         for (char *p = wordbuf[i]; p && nwords[i] < MAXWORDS;) {
             words[i][nwords[i]++] = p;
             p = strchr(p, '|');
@@ -69,7 +70,7 @@ void panel_open(void)
 {
     size_t n;
     const cfg_setting *t = config_settings(&n);
-    for (size_t i = 0; i < n && i < MAXSET; i++) config_format(&g_cfg, &t[i], edit[i], VALMAX);
+    for (size_t i = 0; i < n && i < MAXSET; i++) config_format(&g_next, &t[i], edit[i], VALMAX);
     msg[0] = 0;
     /* The panel may have been hidden between a button's press and release (the
      * close button acts on the press), and saw no input while hidden: let go
@@ -126,24 +127,24 @@ static void tooltip(const cfg_setting *s)
     nk_tooltip(ctx, t);
 }
 
-static void live_row(const cfg_setting *t, size_t i)
+static void row(const cfg_setting *t, size_t i)
 {
     const cfg_setting *s = &t[i];
     float h = 22 * ui;
-    if (s->type == CFG_ENUM) {
+    if (s->type == CFG_ENUM || s->type == CFG_BOOL) {
         nk_layout_row_template_begin(ctx, h);
         nk_layout_row_template_push_static(ctx, 80 * ui);
         nk_layout_row_template_push_static(ctx, 120 * ui);
         nk_layout_row_template_end(ctx);
         tooltip(s);
         nk_label(ctx, s->key, NK_TEXT_LEFT);
-        int cur = *(int *)((char *)&g_cfg + s->off);
-        int sel = nk_combo(ctx, words[i], nwords[i], cur < 0 ? 0 : cur, (int)h, nk_vec2(120 * ui, 4 * h + 8));
+        int v = *(int *)((char *)&g_next + s->off), cur = v < 0 ? 0 : v + (s->flags & CFG_AUTO ? 1 : 0);
+        int sel = nk_combo(ctx, words[i], nwords[i], cur, (int)h, nk_vec2(120 * ui, (nwords[i] + 1) * h + 8));
         if (sel != cur) apply(s, words[i][sel]);
         return;
     }
-    /* A path or device spec: edit it, then Apply (or Return); Eject or Unplug as a second button. */
-    const char *off = s->type == CFG_PATH ? "Eject" : s->type == CFG_DEVICE ? "Unplug" : NULL;
+    /* Text: edit it, then Apply (or Return); a live disk or port also has Eject or Unplug. */
+    const char *off = !(s->flags & CFG_LIVE) ? NULL : s->type == CFG_PATH ? "Eject" : s->type == CFG_DEVICE ? "Unplug" : NULL;
     nk_layout_row_template_begin(ctx, h);
     nk_layout_row_template_push_static(ctx, 80 * ui);
     nk_layout_row_template_push_dynamic(ctx);
@@ -157,7 +158,7 @@ static void live_row(const cfg_setting *t, size_t i)
     if (nk_button_label(ctx, "Apply") || (f & NK_EDIT_COMMITED)) apply(s, edit[i]);
     if (off && nk_button_label(ctx, off)) {
         apply(s, s->type == CFG_PATH ? "empty" : "unplugged");
-        config_format(&g_cfg, s, edit[i], VALMAX);
+        config_format(&g_next, s, edit[i], VALMAX);
     }
 }
 
@@ -188,7 +189,12 @@ bool panel_draw(void)
                  NK_WINDOW_BORDER | NK_WINDOW_MOVABLE | NK_WINDOW_TITLE | NK_WINDOW_CLOSABLE)) {
         nk_layout_row_dynamic(ctx, h, 3);
         if (nk_button_label(ctx, "Reset")) { emu_request_reset(false); snprintf(msg, sizeof msg, "warm reset"); }
-        if (nk_button_label(ctx, "Power cycle")) { emu_request_reset(true); snprintf(msg, sizeof msg, "power cycle"); }
+        bool changed = live_pending();
+        if (nk_button_label(ctx, changed ? "Power cycle (new settings)" : "Power cycle")) {
+            char err[300];
+            if (changed && !config_check(&g_next, err, sizeof err)) snprintf(msg, sizeof msg, "error: %s", err);
+            else { emu_request_reset(true); snprintf(msg, sizeof msg, "power cycle"); }
+        }
         nk_label(ctx, "Ctrl+Shift+F9 closes", NK_TEXT_RIGHT);
 
         for (int g = 0; g < CFG_NGROUPS; g++) {
@@ -200,25 +206,14 @@ bool panel_draw(void)
                     nk_label_colored(ctx, config_group_name(g), NK_TEXT_LEFT, nk_rgb(160, 200, 255));
                     any = true;
                 }
-                live_row(t, i);
+                row(t, i);
             }
         }
 
-        if (nk_tree_push(ctx, NK_TREE_TAB, "Power-on settings (saved; used at the next start)", NK_MINIMIZED)) {
-            for (size_t i = 0; i < n && i < MAXSET; i++) {
-                const cfg_setting *s = &t[i];
-                if (s->flags & CFG_LIVE) continue;
-                char v[VALMAX];
-                config_format(&g_cfg, s, v, sizeof v);
-                if ((s->flags & CFG_NOCLI) && !*v) continue; /* the SCSI IDs with no drive */
-                nk_layout_row_template_begin(ctx, h * 0.8f);
-                nk_layout_row_template_push_static(ctx, 120 * ui);
-                nk_layout_row_template_push_dynamic(ctx);
-                nk_layout_row_template_end(ctx);
-                tooltip(s);
-                nk_label(ctx, s->key, NK_TEXT_LEFT);
-                nk_label(ctx, *v ? v : "-", NK_TEXT_LEFT);
-            }
+        if (nk_tree_push(ctx, NK_TREE_TAB, "Power-on settings (used at the next power cycle)", NK_MINIMIZED)) {
+            for (int g = 0; g < CFG_NGROUPS; g++)
+                for (size_t i = 0; i < n && i < MAXSET; i++)
+                    if (t[i].group == g && !(t[i].flags & CFG_LIVE)) row(t, i);
             nk_tree_pop(ctx);
         }
 
@@ -233,7 +228,7 @@ bool panel_draw(void)
         if (nk_button_label(ctx, "Save") || (f & NK_EDIT_COMMITED)) {
             char buf[VALMAX + 64], err[300];
             const char *p = config_path(save_name, buf, sizeof buf);
-            if (config_save(&g_cfg, p, err, sizeof err)) snprintf(msg, sizeof msg, "saved %.300s", p);
+            if (config_save(&g_next, p, err, sizeof err)) snprintf(msg, sizeof msg, "saved %.300s", p);
             else snprintf(msg, sizeof msg, "error: %s", err);
         }
         nk_layout_row_dynamic(ctx, h, 1);

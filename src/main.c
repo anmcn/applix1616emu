@@ -28,6 +28,8 @@ static volatile sig_atomic_t quit_flag;
 static bool stop_requested;
 static int reset_request; /* 1 = warm, 2 = cold, from the control socket */
 static int exp_megs;
+static const char *prog; /* argv[0], to restart with new settings */
+static bool gui;
 
 void emu_request_reset(bool cold) { reset_request = cold ? 2 : 1; }
 
@@ -161,6 +163,39 @@ static void cold_reset(void)
     warm_reset();
 }
 
+/* Give back what the host lent: the window, sound, control socket and
+ * serial ports (a host tty gets its settings back). */
+static void host_shutdown(void)
+{
+    control_close();
+    audio_shutdown();
+    if (gui) gui_shutdown();
+    serial_close(scc_backend(1)); /* what is plugged in now (the control socket can swap them) */
+    serial_close(scc_backend(0));
+}
+
+/* Power cycle. With power-on settings changed (live_set), the machine is
+ * rebuilt as if from the command line: the emulator runs itself again with
+ * the new settings as options. Test and debug options are not carried. */
+static void power_cycle(void)
+{
+    char msg[300];
+    if (!live_pending()) { cold_reset(); return; }
+    if (!config_check(&g_next, msg, sizeof msg)) {
+        fprintf(stderr, "power cycle: new settings not used: %s\n", msg);
+        cold_reset();
+        return;
+    }
+    char **av = config_argv(&g_next, prog);
+    if (!av) { cold_reset(); return; }
+    fprintf(stderr, "power cycle: restarting with the new settings\n");
+    host_shutdown();
+    fflush(NULL);
+    execvp(av[0], av);
+    fprintf(stderr, "power cycle: cannot run %s again\n", av[0]);
+    exit(1);
+}
+
 static void on_signal(int s) { (void)s; quit_flag = 1; }
 
 static void print_regs(void)
@@ -211,10 +246,10 @@ static void usage(const char *a0)
 int main(int argc, char **argv)
 {
     emu_config *cfg = &g_cfg;
+    prog = argv[0];
     const char *dump = NULL, *save_to = NULL;
     u64 limit = 0;
     double limit_s = -1, keys_at_s = -1;
-    bool gui = false;
     unsigned long last_frame = 0;
     bool halted_exit = false;
     int shot_n = 0;
@@ -372,6 +407,7 @@ int main(int argc, char **argv)
     if (!cfg->headless) { gui = gui_init(); if (gui) realtime = true; }
     if (!g_crt) cfg->crt_blur = 0; /* the window could not make the CRT textures */
     if (!audio_init(gui && cfg->audio, cfg->wav)) return 1;
+    live_init();
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 
@@ -436,7 +472,7 @@ int main(int argc, char **argv)
                     reset_request = 1;
                 }
             if (reset_request) {
-                if (reset_request == 2) cold_reset();
+                if (reset_request == 2) power_cycle();
                 else warm_reset();
                 reset_request = 0;
             }
@@ -444,7 +480,7 @@ int main(int argc, char **argv)
                 int rst;
                 bool shot;
                 if (!gui_frame(&rst, &shot)) quit_flag = 1;
-                if (rst == 2) cold_reset();
+                if (rst == 2) power_cycle();
                 else if (rst) warm_reset();
                 if (shot) {
                     char name[64];
@@ -488,10 +524,6 @@ int main(int argc, char **argv)
     ssdcc_report();
     ncr_report();
     bus_report_rom_writes();
-    control_close();
-    audio_shutdown();
-    if (gui) gui_shutdown();
-    serial_close(scc_backend(1)); /* what is plugged in now (the control socket can swap them) */
-    serial_close(scc_backend(0));
+    host_shutdown();
     return halted_exit ? 3 : 0;
 }

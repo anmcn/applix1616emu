@@ -9,15 +9,45 @@
 #include <stdlib.h>
 #include <string.h>
 
+emu_config g_next;
+
+void live_init(void)
+{
+    size_t n;
+    const cfg_setting *t = config_settings(&n);
+    config_defaults(&g_next);
+    for (size_t i = 0; i < n; i++) config_copy(&g_next, &g_cfg, &t[i]);
+}
+
+bool live_pending(void)
+{
+    size_t n;
+    const cfg_setting *t = config_settings(&n);
+    for (size_t i = 0; i < n; i++) {
+        if (t[i].flags & CFG_LIVE) continue;
+        char a[1100], b[1100];
+        config_format(&g_cfg, &t[i], a, sizeof a);
+        config_format(&g_next, &t[i], b, sizeof b);
+        if (strcmp(a, b)) return true;
+    }
+    return false;
+}
+
 live_result live_set(const char *key, const char *val, char *msg, size_t n)
 {
     const cfg_setting *s = config_find(key);
     if (!s) { snprintf(msg, n, "unknown setting \"%s\"", key); return LIVE_FAILED; }
+    if (!val) val = "";
     if (!(s->flags & CFG_LIVE)) {
-        snprintf(msg, n, "%s only takes effect at power on (save the settings and restart)", key);
-        return LIVE_FAILED;
+        /* Hardware to change with the power off: kept for the next power cycle
+         * (an empty value is the default). */
+        char err[300], v[1100];
+        if (!config_parse(&g_next, s, val, NULL, err, sizeof err)) { snprintf(msg, n, "%s", err); return LIVE_FAILED; }
+        config_format(&g_next, s, v, sizeof v);
+        snprintf(msg, n, "%s = %s at the next power cycle", key, *v ? v : "(none)");
+        return LIVE_DONE;
     }
-    if (!val || !*val) { snprintf(msg, n, "%s needs a value", key); return LIVE_FAILED; }
+    if (!*val) { snprintf(msg, n, "%s needs a value", key); return LIVE_FAILED; }
 
     emu_config v; /* the new value, parsed and checked before the machine is touched */
     config_defaults(&v);
@@ -58,7 +88,7 @@ live_result live_set(const char *key, const char *val, char *msg, size_t n)
         snprintf(msg, n, "%s: no live handler", key); /* a table entry marked CFG_LIVE without code here */
         r = LIVE_FAILED;
     }
-    if (r == LIVE_DONE) config_copy(&g_cfg, &v, s);
+    if (r == LIVE_DONE) config_copy(&g_cfg, &v, s), config_copy(&g_next, &v, s);
     config_free(&v);
     return r;
 }

@@ -320,6 +320,32 @@ bool config_check(const emu_config *c, char *err, size_t n)
     return true;
 }
 
+char **config_argv(const emu_config *c, const char *argv0)
+{
+    char **av = calloc(2 * NTAB + 2, sizeof *av);
+    int n = 0;
+    if (!av) return NULL;
+    av[n++] = strdup(argv0);
+    for (size_t i = 0; i < NTAB; i++) {
+        const cfg_setting *s = &tab[i];
+        if (config_is_default(c, s)) continue;
+        char v[PATH_MAX + 64], o[80];
+        config_format(c, s, v, sizeof v);
+        if (s->flags & CFG_NOCLI) { /* scsiN: --scsi N=IMG */
+            av[n++] = strdup("--scsi");
+            if (asprintf(&av[n++], "%s=%s", s->key + 4, v) < 0) av[n - 1] = NULL;
+        } else if (s->type == CFG_BOOL) {
+            snprintf(o, sizeof o, strcmp(v, "on") ? "--no-%s" : "--%s", s->key);
+            av[n++] = strdup(o);
+        } else {
+            snprintf(o, sizeof o, "--%s", s->key);
+            av[n++] = strdup(o);
+            av[n++] = strdup(v);
+        }
+    }
+    return av;
+}
+
 void config_usage(FILE *f)
 {
     for (size_t i = 0; i < NTAB; i++) {

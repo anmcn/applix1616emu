@@ -81,6 +81,8 @@ void config_copy(emu_config *dst, const emu_config *src, const cfg_setting *s);
  * arguments it used; 0 if it is not one; -1 on error (message in err). */
 int config_cli(emu_config *c, int argc, char **argv, int i, char *err, size_t n);
 bool config_check(const emu_config *c, char *err, size_t n);
+/* The options that rebuild c from the defaults (argv0 first, NULL-terminated, malloc'd). */
+char **config_argv(const emu_config *c, const char *argv0);
 void config_usage(FILE *f);
 
 /* Files: "key = value" lines, '#' comment lines. NAME with no '/' and no
@@ -89,8 +91,13 @@ const char *config_path(const char *name, char *buf, size_t n);
 bool config_load(emu_config *c, const char *path, char *err, size_t n);
 bool config_save(const emu_config *c, const char *path, char *err, size_t n);
 
-/* Live changes to the running machine (live.c). */
+/* Changes to the running machine (live.c). A live setting changes at once,
+ * in g_cfg and g_next; any other is stored in g_next, the settings for the
+ * next power cycle, which restarts the emulator with them. */
 typedef enum { LIVE_DONE, LIVE_FAILED, LIVE_WAIT } live_result;
+extern emu_config g_next;
+void live_init(void);   /* g_next = g_cfg, once the machine is built */
+bool live_pending(void); /* g_next differs from g_cfg in a power-on setting */
 live_result live_set(const char *key, const char *val, char *msg, size_t n);
 
 #endif
