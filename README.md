@@ -39,6 +39,8 @@ being included. To run another ROM, such as the 1991 V4.5a, give its two
 halves with `--rom-h` (U25, even addresses) and `--rom-l` (U26, odd).
 
 No Applix software or disk images are included.
+[docs/howto/disk-library.md](docs/howto/disk-library.md) says where to
+download them and how to unpack them for the tools and tests.
 
 ## Building
 

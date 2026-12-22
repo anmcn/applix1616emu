@@ -31,7 +31,8 @@ Loaded") and its examples run, on both V4.7x and V4.5a.
 ## Steps
 
 Run from the repository root, with the emulator built (`make`) and the disk
-library in `../software/disks`. The scratch directory is `$S`.
+library in `../software/disks` (`docs/howto/disk-library.md`). The scratch
+directory is `$S`.
 
 1. Build a hard disk image holding `buildmrd` and the SSEG files. The
    1616/OS file names are not case sensitive, so `/h0/sseg/support/sseg.mrd`

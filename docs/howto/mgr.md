@@ -37,9 +37,9 @@ and `docs/emulator-design.md`, "Video modes and CRTC".
 ## Steps
 
 Run from the repository root, with the emulator built (`make`) and the disk
-library in `../software/disks`. The scratch directory is `$M`. Booting writes
-nothing to the floppy, but work on a copy, since the library images are read
-only.
+library in `../software/disks` (`docs/howto/disk-library.md`). The scratch
+directory is `$M`. Booting writes nothing to the floppy, but work on a copy,
+since the library images are read only.
 
 1. Copy the boot disk:
 

@@ -34,7 +34,8 @@ a shell in which `ls`, `cat` and `df` work. Background and findings are in
 ## Steps
 
 Run from the repository root, with the emulator built (`make`) and the disk
-library in `../software/disks`. The scratch directory is `$M`.
+library in `../software/disks` (`docs/howto/disk-library.md`). The scratch
+directory is `$M`.
 
 1. Unpack the boot disk and the executables. The executables, and the help
    file that `PROTO.FULL` installs as `/usr/lib/help`, are `compress` files,
