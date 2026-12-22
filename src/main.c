@@ -192,7 +192,8 @@ static void usage(const char *a0)
             "  --no-enterproc-fix          run the ROM's scheduler code unpatched on a 68010\n"
             "                              (see docs/68010-scheduler-frame.md)\n"
             "  --mhz N                     override the clock\n"
-            "  --ram-exp N                 expansion RAM in MB (0-4, default 4; 0 = unexpanded 1616)\n"
+            "  --ram-exp N                 expansion RAM in MB (0-4, default 4; 0 = no RAM on the memory\n"
+            "                              board, and no board at all unless --scsi is given)\n"
             "  --smartwatch                fit a Dallas SmartWatch clock under the low ROM, set to the host's\n"
             "                              local time (disk a070: swget reads it, swset sets it)\n"
             "  --smartwatch-time \"Y-M-D H:M:S\"  the same, starting at the given time (1980 to 2079)\n"
@@ -394,10 +395,14 @@ int main(int argc, char **argv)
     for (int u = 0; u < 4; u++)
         if (disk[u] && !ssdcc_attach(u, disk[u])) return 1;
     ncr_init();
-    ncr_set_present(expmb > 0); /* the 5380 is on the memory board */
+    /* The 5380 is on the memory board, which is fitted when it has RAM or a
+     * drive on its SCSI port: the SCSI part decodes on its own (a086
+     * howitworks.doc 2.6), so a board with no RAM mapped still has it. */
+    bool any_scsi = false;
+    for (int id = 0; id < 8; id++) any_scsi |= scsi[id] != NULL;
+    ncr_set_present(expmb > 0 || any_scsi);
     for (int id = 0; id < 8; id++) {
         if (!scsi[id]) continue;
-        if (expmb == 0) { fprintf(stderr, "--scsi needs the memory board (--ram-exp 1 or more)\n"); return 2; }
         if (!ncr_attach(id, scsi[id])) return 1;
     }
     /* The SSDCC's SCSI port shares the cable: /h0 and /h1 without images of their

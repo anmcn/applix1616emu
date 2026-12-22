@@ -292,7 +292,11 @@ if [ -f "$A86" ] && [ -f "$A26" ] && [ -f "$B176" ] && command -v unzip >/dev/nu
     set -- $(sed -n 's/^scsi: \([0-9]*\) DMA bytes, \([0-9]*\) bus and status reads$/\1 \2/p' "$T/s.log")
     [ -n "$1" ] && [ "$2" -lt $(($1 / 4)) ] ||
         { echo "FAIL scsi: wait state path not used ($1 DMA bytes, $2 status reads)"; exit 1; }
-    echo "ok   memory board SCSI: MRD install, /s0 and /s1, wait state copy, same drive as /h1 ($(grep '^scsi: .*sector' "$T/s.log" | sed 's/scsi: //'))"
+    # A board with no RAM mapped (--ram-exp 0) still has its SCSI port.
+    timeout 200 $EMU --headless --ram-exp 0 --fd0 "$BOOT" --scsi 0="$T/sd.img" \
+        --serial-a "file:$T/s0.txt" --seconds 45 --keys-at 32 --keys 'dir /s1 >sa: }sa:\n' >/dev/null 2>&1
+    grep -q "g2.xrel" "$T/s0.txt" || { echo "FAIL scsi: no /s1 with --ram-exp 0 (board without RAM)"; exit 1; }
+    echo "ok   memory board SCSI: MRD install, /s0 and /s1, wait state copy, same drive as /h1, no RAM ($(grep '^scsi: .*sector' "$T/s.log" | sed 's/scsi: //'))"
 else
     echo "skip memory board SCSI test (A86, A26 or B176 zip not present)"
 fi

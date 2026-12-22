@@ -31,8 +31,8 @@ SCSI".
 - A ready drive with the driver, utilities and editors: `tools/mksysdisk.sh`
   (`docs/howto/system-disk.md`).
 - Attach a whole-drive image with `--scsi 0=drive.img` (ID 0 is `/s0` to
-  `/s3`; `xscsidvr.mrd` serves ID 1 as `/x0` to `/x3`). The memory board must
-  be fitted (`--ram-exp` 1 or more, the default is 4).
+  `/s3`; `xscsidvr.mrd` serves ID 1 as `/x0` to `/x3`). `--scsi` fits the memory
+  board even with `--ram-exp 0`, as a board with no RAM mapped.
 - The same drive is the SSDCC's `/h0` and `/h1` (partitions 0 and 1), so a
   machine with both cards boots from `/h0` with no floppy: put
   `scsidvr.mrd` in `/h0/mrdrivers` and the driver adds `/s0` at boot. To add

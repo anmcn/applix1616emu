@@ -261,9 +261,16 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
   upper data lane. `$FFDF00` (output) and `$FFDF30` (input) are the same data
   registers through the wait state generator: the SCSI PAL holds /DTACK until
   the 5380 asserts DRQ. `$FFDF80` and `$FFDFB0` do the same and also assert
-  /EOP, which ends a DMA transfer. The board is present whenever the memory
-  board is (`--ram-exp` 1 or more); without it the addresses bus error, which
-  is how the driver's `isthere()` test finds no board.
+  /EOP, which ends a DMA transfer. The 5380 is present whenever the memory
+  board is: with expansion RAM (`--ram-exp` 1 or more), or with a drive
+  (`--scsi`) and no RAM. The SCSI part decodes its addresses on its own
+  (a086 `howitworks.doc`, 2.6), and the board's base address PAL enables RAM
+  only for the banks its switches select; the construction notes run the
+  board with the 1616's MEM strap at 0 MB. So `--ram-exp 0 --scsi 0=...` is
+  a board with no RAM mapped and the on-board RAM at `$000000`, and `/s0`
+  works (checked by booting a drive built by `tools/mksysdisk.sh`). With
+  neither, the addresses bus error, which is how the driver's `isthere()`
+  test finds no board.
 - **5380 model.** Initiator only; the driver selects without arbitrating. DRQ
   is set when DMA mode is on, a transfer has been started (register 5 for send,
   register 7 for initiator receive), the target asserts REQ in a phase that
