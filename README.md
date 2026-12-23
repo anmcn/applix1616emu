@@ -160,6 +160,8 @@ Keys in the window:
 - [docs/os-defects.md](docs/os-defects.md) and
   [docs/68010-scheduler-frame.md](docs/68010-scheduler-frame.md): defects found
   in 1616/OS V4.5a, and the emulator's workaround for its scheduler on a 68010.
+- [docs/software-errata.md](docs/software-errata.md): errata for the software on
+  the library disks and in firmware images, and what to do instead.
 
 ## Licence
 
