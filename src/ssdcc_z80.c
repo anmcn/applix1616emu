@@ -105,7 +105,7 @@ static uint8_t port_in(z80 *z, uint8_t p)
     port_log[p]++;
     u8 v = 0xFF;
     if (p >= 0x80) v = 0xFF;
-    else if (p >= 0x60) v = 0xFF;          /* Z8530: not fitted */
+    else if (p >= 0x60) v = scc_card_read(p); /* Z8530 (scc8530.c, second instance) */
     else if (p >= 0x40) v = wd_read(p & 3, zclock());
     else if (p >= 0x28) v = ncr_card_dma_read(); /* NCR5380 DMA data (DACK) */
     else if (p >= 0x20) v = ncr_card_read(p & 7); /* NCR5380 (ncr5380.c), on the shared bus */
@@ -138,7 +138,8 @@ static void port_out(z80 *z, uint8_t p, uint8_t v)
 {
     port_log[p]++;
     if (g_log_io && (p < 0x20 || p >= 0x40)) emu_log("Z80 out %02x <- %02x (pc %04x)", p, v, z->pc);
-    if (p >= 0x80 || p >= 0x60) return;
+    if (p >= 0x80) return;
+    if (p >= 0x60) { scc_card_write(p, v); return; }
     if (p >= 0x40) { wd_write(p & 3, v, zclock()); return; }
     if (p >= 0x28) { ncr_card_dma_write(v); return; }
     if (p >= 0x20) { ncr_card_write(p & 7, v); return; }
@@ -212,6 +213,7 @@ static void z80_reset(void)
     to_z80_full = to_68k_full = cmdflag = zcmdflag = eirq = false;
     wd_reset();
     ncr_card_reset();
+    scc_card_reset();
 }
 
 bool ssdcc_z80_fit(const char *rom_path, int ram_kb)

@@ -64,6 +64,9 @@ static const cfg_setting tab[] = {
      "click the window to capture the mouse, Ctrl+Shift+F10 releases it\n"
      "| unplugged (no cable)"},
     {"serial-b", CFG_DEVICE, CFG_PORTS, CFG_LIVE, F(serial[1]), NULL, 0, 0, NULL, "device on serial port B"},
+    {"ssdcc-serial-a", CFG_DEVICE, CFG_PORTS, 0, F(card_serial[0]), NULL, 0, 0, "--ssdcc-serial-a SPEC --ssdcc-serial-b SPEC",
+     "devices on the disk card's two serial ports (Z80 level, --ssdcc-rom);\nsame specs as --serial-a"},
+    {"ssdcc-serial-b", CFG_DEVICE, CFG_PORTS, 0, F(card_serial[1]), NULL, 0, 0, NULL, "device on the disk card's serial port B"},
     {"baud", CFG_INT, CFG_PORTS, CFG_AUTO, F(baud), NULL, 0, 1000000, "--baud N",
      "serial character rate (0 = very fast; a tty follows the SCC)"},
     {"headless", CFG_BOOL, CFG_HOST, 0, F(headless), NULL, 0, 0, "--headless",
@@ -119,6 +122,8 @@ void config_defaults(emu_config *c)
     };
     c->serial[0] = sdup("null");
     c->serial[1] = sdup("null");
+    c->card_serial[0] = sdup("null");
+    c->card_serial[1] = sdup("null");
 }
 
 void config_free(emu_config *c)

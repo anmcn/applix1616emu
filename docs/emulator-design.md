@@ -509,6 +509,9 @@ card's 5380 in `src/ncr5380.c`), with floppies and the `--scsi` drives
   attached as `--scsi 0=parts:FILE`, two as `--scsi 0=parts:H0,H1`. The
   earlier `--hd0` and `--hd1` options, and `hd0` and `hd1` in config files,
   now fail with a message that gives this form.
+- `--ssdcc-serial-a SPEC` and `--ssdcc-serial-b SPEC` give the card's two
+  Z8530 channels (Z80 ports `60`-`63`) the same host devices as `--serial-a`.
+  They apply with `--ssdcc-rom` only, at power on.
 - `--ssdcc-irq LEVEL` links the card's EIRQ1 to a 68000 level (1, 5, 6 or
   7), as the INT LEVEL strap does. 1616/OS polls the card and needs none;
   Minix needs level 1 (`docs/ssdcc-emulation.md`, "The emulator today").

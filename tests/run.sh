@@ -652,3 +652,21 @@ PY
         echo "ok   V4.7x: a warm reset with empty drives is quiet (Tab completion skipped: A01 not present)"
     fi
 fi
+
+# 13. The disk card's Z8530 (Z80 ports 60-63): a small Z80 program sends on
+# channel B (file) and echoes channel A (TCP) plus one. Both ROMs.
+python3 tests/card_scc.py rom "$T/cardscc.bin"
+: > "$T/cardb.txt"
+PORT=$((20000 + ($$ + 7) % 20000))
+timeout 60 $EMU --headless --realtime --ssdcc-rom "$T/cardscc.bin" --ssdcc-serial-a "tcp:$PORT" \
+    --ssdcc-serial-b "file:$T/cardb.txt" --seconds 10 >/dev/null 2>&1 &
+EPID=$!
+if python3 tests/card_scc.py client "$PORT" && [ "$(cat "$T/cardb.txt")" = "$(printf 'B!\n')" ]; then
+    echo "ok   SSDCC Z8530: channel B sends, channel A echoes (Z80 ports 60-63)"
+else
+    kill $EPID 2>/dev/null || true
+    echo "FAIL SSDCC Z8530: no echo on channel A, or no output on channel B"
+    exit 1
+fi
+kill $EPID 2>/dev/null || true
+wait $EPID 2>/dev/null || true

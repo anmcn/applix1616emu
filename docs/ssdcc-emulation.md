@@ -78,7 +78,7 @@ blocks for the card's own registers:
 | `18` | SDATA | read: byte from the 68000; write: byte to the 68000 |
 | `20`–`3F` | SCSIBASE | NCR5380 |
 | `40`–`5F` | FDCBASE | WD1772 |
-| `60`–`7F` | SCCBASE | Z8530 (two serial ports) |
+| `60`–`7F` | SCCBASE | Z8530 (two serial ports): `60` B control, `61` B data, `62` A control, `63` A data |
 
 Input port (`00`): bit 0 SCOMMAND (the byte in the receive latch was written
 to the 68000's command address), bit 1 ZRXRDY (a byte from the 68000 is
@@ -390,7 +390,8 @@ answer it, and the firmware reads the partition table and maps `/h0` and `/h1`
 itself; the command level's mapping is not used. Each chip has its own
 registers; the selected target, phase and command are the bus's. Neither
 initiator arbitrates against the other, which 1616/OS never needs. The card's
-chip is at ports `20`–`27` only (open item 1), without DMA. There is no Z8530.
+chip is at ports `20`–`27` only (open item 1), without DMA. The card's Z8530
+is at ports `60`–`63` ("Z8530 on the card" below).
 The latch's MAP bit replaces the EPROM with RAM0 at `0000`–`5FFF` (for ZRDOS,
 open item 6), and a Z80 write to `1C`–`1F` sets ZCOMMAND, read at `$FFFFCD`.
 
@@ -496,8 +497,8 @@ Phases, each testable on its own:
    board's (phase 3 of `docs/emulator-design.md`), with whole-drive images
    (`--scsi ID=FILE`, `docs/ssdcc-hard-disk.md`). Test: `hdconfig` reads
    capacity and writes the table; `/h0` boots with the V2.2 ROM.
-4. **Z8530 on the card**, if wanted: the existing SCC model at a second
-   address, with its channels on host ports.
+4. **Z8530 on the card** (built): the existing SCC model as a second instance,
+   with its channels on host ports ("Z8530 on the card" below).
 
 Rough size: 40 to 70 credits for phases 1 to 3, most of it in the WD1772
 (timing and the format path) and in finding why firmware stalls without a
@@ -539,6 +540,24 @@ those routines would come first.
 Order: if whole-drive images come next, disassemble first; if the Z80
 level comes next, build phase 1 and disassemble only where the ROM stalls.
 
+## Z8530 on the card
+
+With `--ssdcc-rom` the card has a Z8530 at Z80 ports `60`–`63`: `60` channel B
+control, `61` B data, `62` A control, `63` A data (A0 selects data or control,
+A1 the channel, as wired on the card). It is the same model as the 1616's own
+SCC (`src/scc8530.c`, a second instance), so the register set, the Rx FIFO,
+the transmit timing and the host devices behave the same: `--ssdcc-serial-a`
+and `--ssdcc-serial-b` take the specs of `--serial-a`. The baud rate clock is
+3.75 MHz, the card's PCLK.
+
+Not modelled: the interrupt. The card's /SCCIRQ goes to a pin of the
+interrupt link block that is open by default, so the Z8530 is polled here and
+never raises the Z80's /INT. No firmware we have is known to use the
+ports. A byte scan of the V2.2 ROM finds the diagnostic loop that writes a
+counter to them (at `0260`), and other matches that are probably data (not
+disassembled). Only a test program (`tests/card_scc.py`, test 13) exercises
+the registers.
+
 ## Open items
 
 1. Resolved: ports `20`–`27` are the 5380's registers 0 to 7 and `28`–`3F`
@@ -558,8 +577,16 @@ level comes next, build phase 1 and disassemble only where the ROM stalls.
    assembly date. One may be V2.3 (the NMI build) or a bad read. Running
    each at the Z80 level, or comparing them by disassembly, would tell.
    Greyham's images are free to copy; the Applix ROMs' terms are unknown.
-4. What the SCC on the card is wired to (clock, which signals reach the
-   connector). Only needed for phase 4.
+4. Resolved for phase 4 (SCC wiring, from the schematic and the card manual,
+   appendices B and C): PCLK is the 7.5 MHz system clock divided by two
+   (a flip-flop with /Q back to D), so 3.75 MHz. The channel select (A/B) is
+   wired to Z80 A1 and data/control (D/C) to A0, which gives the register map
+   in the port table. The SCC's /SCCIRQ reaches pin 6 of the interrupt link
+   block, which is not strapped by default (pin 1 is Z80 /INT, pin 3 is /NMI,
+   pin 5 is SCSIIRQ, pin 4 is the WD1772's DRQ). The manual asks for pins 3
+   and 5 to be linked only for odd-numbered SCSI firmware (V2.1, V2.3).
+   Still open: what the SCC's serial lines reach on the connectors beyond
+   the default pinouts in the manual.
 5. How the card's diagnostic mode (input port bit 3) is entered, and whether
    any test needs it.
 6. Resolved by ZRDOS's code ("ZRDOS"): MAP (latch bit 7) puts RAM at

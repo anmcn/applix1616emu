@@ -172,6 +172,8 @@ static void host_shutdown(void)
     if (gui) gui_shutdown();
     serial_close(scc_backend(1)); /* what is plugged in now (the control socket can swap them) */
     serial_close(scc_backend(0));
+    serial_close(scc_card_backend(1));
+    serial_close(scc_card_backend(0));
 }
 
 /* Power cycle. With power-on settings changed (live_set), the machine is
@@ -405,6 +407,13 @@ int main(int argc, char **argv)
     scc_attach(1, ba);
     scc_attach(0, bb);
     fprintf(stderr, "serial A: %s, serial B: %s\n", serial_describe(ba), serial_describe(bb));
+    if (cfg->ssdcc_rom) { /* the disk card's two ports, at the Z80 level only */
+        serial_backend *ca = serial_open(cfg->card_serial[0]), *cb = serial_open(cfg->card_serial[1]);
+        if (!ca || !cb) return 1;
+        scc_card_attach(1, ca);
+        scc_card_attach(0, cb);
+        fprintf(stderr, "card serial A: %s, card serial B: %s\n", serial_describe(ca), serial_describe(cb));
+    }
 
     /* The CRT look defaults to sharp in a window; screen dumps from headless
      * runs stay the exact frame unless --crt-blur asks for it. */
@@ -464,6 +473,7 @@ int main(int argc, char **argv)
         via_advance(base_cycles);
         scc_advance(base_cycles);
         ssdcc_z80_advance();
+        if (ssdcc_z80_fitted()) scc_card_advance(base_cycles);
         audio_advance(base_cycles);
         type_service(base_cycles);
         irq_update();

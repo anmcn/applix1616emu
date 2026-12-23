@@ -76,6 +76,12 @@ typedef struct serial_backend serial_backend;
 void scc_attach(int chan, serial_backend *sb);
 serial_backend *scc_plug(int chan, serial_backend *sb); /* swap a running channel's backend; returns the old one */
 serial_backend *scc_backend(int chan);
+void scc_card_reset(void);                  /* the disk card's Z8530 (Z80 ports 60-63) */
+void scc_card_attach(int chan, serial_backend *sb);
+serial_backend *scc_card_backend(int chan);
+void scc_card_advance(u64 now);
+u8 scc_card_read(int port);
+void scc_card_write(int port, u8 v);
 
 /* ---- serial.c ---- */
 serial_backend *serial_open(const char *spec); /* "null", "stdio", "pty", "tcp:PORT", "file:PATH",

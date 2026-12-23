@@ -47,6 +47,7 @@ typedef struct emu_config {
     int memory_board;    /* -1 = fitted with RAM or a SCSI drive */
     /* ports */
     char *serial[2];     /* A, B */
+    char *card_serial[2]; /* the disk card's Z8530, A, B (Z80 level) */
     int baud;            /* -1 = default */
     /* display */
     int crt_blur;        /* -1 = sharp in a window, off headless; 0 off, 1 sharp, 2 soft */

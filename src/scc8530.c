@@ -43,9 +43,17 @@ typedef struct {
     serial_backend *sb;
 } chan_t;
 
-static chan_t ch[2];
-static u8 wr2, wr9;
-static u64 next_poll;
+/* One chip's state. The 1616's SCC is instance 0; the disk card's (SSDCC
+ * Z80 ports 60-63) is instance 1. S points at the one being used, so the
+ * functions below serve both; the scc_card_ calls at the end switch it. */
+typedef struct {
+    chan_t ch[2];
+    u8 wr2, wr9;
+    u64 next_poll;
+} scc_t;
+
+static scc_t inst[2];
+static scc_t *S = &inst[0];
 u32 g_scc_char_cycles; /* 0 = default: 38400 baud, 10 bits per character */
 
 static u32 char_cycles(const chan_t *c)
@@ -96,15 +104,15 @@ static void chan_reset(chan_t *c)
 
 void scc_reset(void)
 {
-    chan_reset(&ch[0]);
-    chan_reset(&ch[1]);
-    wr2 = 0;
-    wr9 = 0xC0;
+    chan_reset(&S->ch[0]);
+    chan_reset(&S->ch[1]);
+    S->wr2 = 0;
+    S->wr9 = 0xC0;
 }
 
 void scc_attach(int chan, serial_backend *sb)
 {
-    chan_t *c = &ch[chan & 1];
+    chan_t *c = &S->ch[chan & 1];
     c->sb = sb;
     c->cfg_lines = -1;
     serial_get_lines(sb, &c->dcd, &c->cts);
@@ -113,14 +121,14 @@ void scc_attach(int chan, serial_backend *sb)
 
 static void poll_lines(chan_t *c, u64 now);
 
-serial_backend *scc_backend(int chan) { return ch[chan & 1].sb; }
+serial_backend *scc_backend(int chan) { return S->ch[chan & 1].sb; }
 
 /* Plug another device into a running channel: the new backend gets the
  * current settings and DTR and RTS, and a change in DCD or CTS interrupts
  * as it would when a cable is pulled or plugged in. */
 serial_backend *scc_plug(int chan, serial_backend *sb)
 {
-    chan_t *c = &ch[chan & 1];
+    chan_t *c = &S->ch[chan & 1];
     serial_backend *old = c->sb;
     c->sb = sb;
     c->cfg_lines = -1;
@@ -140,25 +148,25 @@ static bool es_ip(const chan_t *c) { return c->es_ip && (c->wr[1] & 0x01); }
 
 bool scc_irq(void)
 {
-    if (!(wr9 & 0x08)) return false;
-    return rx_ip(&ch[0]) || rx_ip(&ch[1]) || tx_ip(&ch[0]) || tx_ip(&ch[1]) || es_ip(&ch[0]) || es_ip(&ch[1]);
+    if (!(S->wr9 & 0x08)) return false;
+    return rx_ip(&S->ch[0]) || rx_ip(&S->ch[1]) || tx_ip(&S->ch[0]) || tx_ip(&S->ch[1]) || es_ip(&S->ch[0]) || es_ip(&S->ch[1]);
 }
 
 static int vector_code(void)
 {
-    if (rx_ip(&ch[1])) return 6;
-    if (tx_ip(&ch[1])) return 4;
-    if (es_ip(&ch[1])) return 5;
-    if (rx_ip(&ch[0])) return 2;
-    if (tx_ip(&ch[0])) return 0;
-    if (es_ip(&ch[0])) return 1;
+    if (rx_ip(&S->ch[1])) return 6;
+    if (tx_ip(&S->ch[1])) return 4;
+    if (es_ip(&S->ch[1])) return 5;
+    if (rx_ip(&S->ch[0])) return 2;
+    if (tx_ip(&S->ch[0])) return 0;
+    if (es_ip(&S->ch[0])) return 1;
     return 3;
 }
 
 static u8 rr3(void)
 {
-    return (rx_ip(&ch[1]) << 5) | (tx_ip(&ch[1]) << 4) | (es_ip(&ch[1]) << 3) |
-           (rx_ip(&ch[0]) << 2) | (tx_ip(&ch[0]) << 1) | es_ip(&ch[0]);
+    return (rx_ip(&S->ch[1]) << 5) | (tx_ip(&S->ch[1]) << 4) | (es_ip(&S->ch[1]) << 3) |
+           (rx_ip(&S->ch[0]) << 2) | (tx_ip(&S->ch[0]) << 1) | es_ip(&S->ch[0]);
 }
 
 static void send(chan_t *c, u8 v, u64 now)
@@ -182,7 +190,7 @@ static void poll_lines(chan_t *c, u64 now)
 void scc_advance(u64 now)
 {
     for (int i = 0; i < 2; i++) {
-        chan_t *c = &ch[i];
+        chan_t *c = &S->ch[i];
         poll_lines(c, now);
         if (c->cfg_at && now >= c->cfg_at) {
             c->cfg_at = 0;
@@ -198,7 +206,7 @@ void scc_advance(u64 now)
             c->tx_empty = true;
             c->tx_ip = true;
         }
-        if (c->sb && c->fifo_n < 3 && now >= c->rx_next && now >= next_poll) {
+        if (c->sb && c->fifo_n < 3 && now >= c->rx_next && now >= S->next_poll) {
             int b = serial_read(c->sb);
             if (b >= 0) {
                 c->rx_next = now + char_cycles(c);
@@ -206,12 +214,12 @@ void scc_advance(u64 now)
             }
         }
     }
-    if (now >= next_poll) next_poll = now + 4 * LINE_CYCLES;
+    if (now >= S->next_poll) S->next_poll = now + 4 * LINE_CYCLES;
 }
 
 u8 scc_read(int ci, int data)
 {
-    chan_t *c = &ch[ci & 1];
+    chan_t *c = &S->ch[ci & 1];
     scc_advance(emu_now());
     u8 r = 0;
     if (data) {
@@ -228,10 +236,10 @@ u8 scc_read(int ci, int data)
     case 0: r = (c->fifo_n ? 1 : 0) | (c->tx_empty ? 4 : 0) | (c->dcd ? 0x08 : 0) | (c->cts ? 0x20 : 0) | 0x40; break;
     case 1: r = c->tx_empty ? 1 : 0; break;
     case 2: {
-        r = wr2;
-        if (!ci && (wr9 & 1)) {
+        r = S->wr2;
+        if (!ci && (S->wr9 & 1)) {
             int code = vector_code();
-            r = (wr9 & 0x10) ? (u8)((wr2 & ~0x70) | (code << 4)) : (u8)((wr2 & ~0x0E) | (code << 1));
+            r = (S->wr9 & 0x10) ? (u8)((S->wr2 & ~0x70) | (code << 4)) : (u8)((S->wr2 & ~0x0E) | (code << 1));
         }
         break;
     }
@@ -266,7 +274,7 @@ static void tx_byte(chan_t *c, u8 v)
 
 void scc_write(int ci, int data, u8 v)
 {
-    chan_t *c = &ch[ci & 1];
+    chan_t *c = &S->ch[ci & 1];
     scc_advance(emu_now());
     if (data) {
         if (g_log_io) emu_log("SCC%c data w %02x", ci ? 'A' : 'B', v);
@@ -294,13 +302,13 @@ void scc_write(int ci, int data, u8 v)
         if (!was && (v & 2) && c->tx_empty) c->tx_ip = true; /* enabling Tx IE with empty buffer */
         break;
     }
-    case 2: wr2 = v; break;
+    case 2: S->wr2 = v; break;
     case 9:
-        wr9 = v & 0x3F;
+        S->wr9 = v & 0x3F;
         switch (v >> 6) {
-        case 1: chan_reset(&ch[0]); break;
-        case 2: chan_reset(&ch[1]); break;
-        case 3: chan_reset(&ch[0]); chan_reset(&ch[1]); wr2 = 0; wr9 = 0xC0; break;
+        case 1: chan_reset(&S->ch[0]); break;
+        case 2: chan_reset(&S->ch[1]); break;
+        case 3: chan_reset(&S->ch[0]); chan_reset(&S->ch[1]); S->wr2 = 0; S->wr9 = 0xC0; break;
         }
         break;
     default:
@@ -313,3 +321,22 @@ void scc_write(int ci, int data, u8 v)
         break;
     }
 }
+
+/* The disk card's Z8530. Its port decode: A0 selects data or control, A1 the
+ * channel (0: B, 1: A). The same code as the main SCC, on its own state; the
+ * baud rate clock is the card's PCLK, also 3.75 MHz. */
+#define ON_CARD(stmt) do { S = &inst[1]; stmt; S = &inst[0]; } while (0)
+
+void scc_card_reset(void) { ON_CARD(scc_reset()); }
+void scc_card_attach(int chan, serial_backend *sb) { ON_CARD(scc_attach(chan, sb)); }
+serial_backend *scc_card_backend(int chan) { return inst[1].ch[chan & 1].sb; }
+void scc_card_advance(u64 now) { ON_CARD(scc_advance(now)); }
+
+u8 scc_card_read(int port)
+{
+    u8 r;
+    ON_CARD(r = scc_read((port >> 1) & 1, port & 1));
+    return r;
+}
+
+void scc_card_write(int port, u8 v) { ON_CARD(scc_write((port >> 1) & 1, port & 1, v)); }
