@@ -1,71 +1,109 @@
 #!/usr/bin/env python3
 """Applix 1616 disk image library and file system reader.
 
-Builds a library of read-only 1616/OS disk images from archives of zipped
-raw images, and lists, searches and extracts files from images without
-running the emulator. Python 3 standard library only.
+Builds a library of read-only 1616/OS disk images from archives of zipped raw
+images, and lists, searches and extracts files from images without running the
+emulator. Python 3 standard library only.
 
-  disklib.py import SRC... [--lib DIR] [--prefix NAME=PFX]
-      Unzip every *.zip under SRC that holds a .raw image, check its md5 file
-      if present, and store it read-only in DIR as ID-title.raw. Titles come
-      from index files beside the zips (lines such as "A01<tab>Boot disk").
-      Writes DIR/INDEX.md and DIR/index.json. Existing images are kept.
-  disklib.py list [--lib DIR]              the catalogue
-  disklib.py path ID [--lib DIR]           path of an image, for --fd0 "$(...)"
-  disklib.py work ID [NAME] [--lib DIR]    writable copy in DIR/work/
-  disklib.py ls IMAGE [DIR] [-R]           list a directory
-  disklib.py find PATTERN [--lib DIR]      find files (glob, any case) on all disks
-  disklib.py get IMAGE PATH [OUT]          copy a file or directory tree out
-  disklib.py check IMAGE...                read every file; report damage
-  disklib.py fsck [-v] IMAGE...            check the structure (see below)
-  disklib.py parts DRIVE                   partition table of a SCSI drive image
-  disklib.py mkscsi OUT FSIMAGE...         build a SCSI drive image, one partition each
-  disklib.py mkminix OUT PROTO [--map /PREFIX=DIR]... [--time SECONDS]
-      build a Minix V1 file system from a Minix mkfs prototype file, as
-      Applix Minix's mkfs1616 does; sources under /PREFIX come from host
-      directory DIR, relative ones from beside PROTO (names in any case)
-  disklib.py mkfs OUT DIR [--blocks N] [--name VOL] [--boot FILE] [--load PATH=ADDR]...
-      build a 1616/OS file system image of N 1 KB blocks (default 800, a
-      floppy) holding the host directory tree DIR; names are upper-cased.
-      --boot puts FILE (at most 1 KB, such as a001 /SYS/BOOTV3) in the boot
-      block, so the OS boots from the disk and runs its autoexec. --load
-      records the hex load address of a .exec file (as ls shows it, load=$ADDR),
-      which get does not keep
+Run disklib.py with no arguments for the list of commands.
+
+
+IMAGES
+======
 
 IMAGE is a library ID (a01, b004, sw12), a .raw file, or a .zip holding one.
 IMAGE@N is partition N of a whole-drive SCSI image (the memory board's /sN).
-DIR defaults to $APPLIX_DISKS, else software/disks under the repository.
+The library is DIR, else $APPLIX_DISKS, else software/disks under the
+repository. ls, get, check and find also read Minix V1 file systems (Applix
+Minix), recognised by the super block magic.
 
-File system (1616/OS V4, ksrc/include/blkio.h and files.h): 1 KB blocks.
-Block 0 is the root block: seven big-endian words (nblocks, OS version,
-bitmap start, directory start, directory blocks, removable, boot block), a
-32-bit random number, then the root directory entry. A directory is a
-contiguous run of blocks of 64-byte entries. A file's entry points at a
-contiguous run of block-map blocks, each holding 512 block numbers; small
-V4.2 files may list their first four blocks in the entry instead.
 
-fsck checks a 1616/OS file system without changing it: the root block, each
-directory (entries, names, block ranges), each file's block map and blocks,
-and the bitmap against what the files own. Errors (exit status 1): a block
-outside the disk, claimed twice (cross-linked), owned but marked free in the
-bitmap, a block map or directory that does not fit, a bad size or name.
-Warnings: blocks marked used that nothing owns (lost), names that differ only
-in case, odd root block fields. It prints the first 20 messages of each kind;
--v prints all.
+COMMANDS
+========
 
-ls, get, check and find also read Minix V1 file systems (Applix Minix),
-recognised by the super block magic.
+import
+    Unzips every *.zip under SRC that holds a .raw image, checks its md5 file
+    if present, and stores it read-only in DIR as ID-title.raw. Titles come
+    from index files beside the zips (lines such as "A01<tab>Boot disk"). It
+    writes DIR/INDEX.md and DIR/index.json, and keeps existing images.
 
-SCSI drive images (memory board, scsidvr.c and scsiutil.c on the support
-disks): 512-byte sectors. Sector 0 starts with sixteen little-endian longs,
-the first sector of partitions 0-15 in bits 0-20 (scsiutil puts LUN + 1 in
-bits 24-26; the driver ignores it). The first partition starts at sector 2.
-A partition runs to the next larger start; the driver stops at the first
-start that is smaller, and skips equal ones; mkscsi zeros the entries after
-the end marker so the driver stops there. mkscsi also writes hdconfig's
-fields (each partition's size, SCSI ID and LUN from byte 256, and a checksum
-in byte 1023), so hdconfig and the SSDCC accept the table. Each partition
-holds a 1616/OS file system as above.
+fsck
+    Checks a 1616/OS file system without changing it: the root block, each
+    directory (entries, names, block ranges), each file's block map and blocks,
+    and the bitmap against what the files own.
+      Errors (exit status 1)   a block outside the disk, claimed twice
+                               (cross-linked), owned but marked free in the
+                               bitmap, a block map or directory that does not
+                               fit, a bad size or name.
+      Warnings                 blocks marked used that nothing owns (lost),
+                               names that differ only in case, odd root block
+                               fields.
+    It prints the first 20 messages of each kind; -v prints all. A small
+    file's block map block counts as owned (the OS keeps one for every file,
+    as fscheck does).
+
+fsck --fix
+    Rewrites the bitmap as fscheck's "Write them out" does: it marks the blocks
+    the files own and frees used blocks nothing owns, and changes nothing else
+    (no file or directory is touched). It frees nothing while there are errors,
+    since a directory that did not parse hides its files.
+      - IMAGE must be a file (IMAGE@N for a partition).
+      - It needs --backup FILE, a copy of the image made first, or --no-backup.
+      - Stop the emulator first: the OS holds a copy of the bitmap in memory
+        and writes it back.
+
+mkfs
+    Builds a 1616/OS file system image of N 1 KB blocks (default 800, a
+    floppy) holding the host directory tree DIR; names are upper-cased.
+      --boot FILE       puts FILE (at most 1 KB, such as a001 /SYS/BOOTV3) in
+                        the boot block, so the OS boots from the disk and runs
+                        its autoexec.
+      --load PATH=ADDR  records the hex load address of a .exec file (as ls
+                        shows it, load=$ADDR), which get does not keep.
+
+mkscsi
+    Builds a SCSI drive image with one partition per file system image, and
+    the partition table the memory board's driver and hdconfig expect (see
+    SCSI DRIVE IMAGES).
+
+mkminix
+    Builds a Minix V1 file system from a Minix mkfs prototype file, as Applix
+    Minix's mkfs1616 does. Sources under /PREFIX come from host directory DIR,
+    relative ones from beside PROTO (names in any case).
+
+
+FILE SYSTEM
+===========
+
+1616/OS V4 (ksrc/include/blkio.h and files.h), 1 KB blocks.
+
+Block 0 is the root block: seven big-endian words (nblocks, OS version, bitmap
+start, directory start, directory blocks, removable, boot block), a 32-bit
+random number, then the root directory entry.
+
+A directory is a contiguous run of blocks of 64-byte entries. A file's entry
+points at a contiguous run of block-map blocks, each holding 512 block numbers.
+Small V4.2 files may list their first four blocks in the entry instead; the OS
+still allocates their block map block.
+
+
+SCSI DRIVE IMAGES
+=================
+
+Memory board: scsidvr.c and scsiutil.c on the support disks. 512-byte sectors.
+
+Partition table: sector 0 starts with sixteen little-endian longs, the first
+sector of partitions 0-15 in bits 0-20 (scsiutil puts LUN + 1 in bits 24-26;
+the driver ignores it). The first partition starts at sector 2. A partition
+runs to the next larger start; the driver stops at the first start that is
+smaller, and skips equal ones. mkscsi zeros the entries after the end marker so
+the driver stops there.
+
+hdconfig fields: mkscsi also writes each partition's size, SCSI ID and LUN from
+byte 256, and a checksum in byte 1023, so hdconfig and the SSDCC accept the
+table.
+
+Each partition holds a 1616/OS file system as above.
 """
 import fnmatch
 import hashlib
@@ -618,6 +656,14 @@ def fsck_disk(d, full=False):
                     continue
                 if c.size <= MAXFFSIZE and c.statbits & HASFFB and c.magic == V4_2MAGIC and c.ffblocks[0] > 7:
                     blocks = list(c.ffblocks[:n])
+                    # The OS still allocates the file's block map block and keeps the
+                    # same list in it (fscheck counts it as the file's).
+                    if c.bmb < 1 or c.bmb >= nb:
+                        errs.append(f"{p}: its block map block {c.bmb} is not on the disk")
+                    else:
+                        claim(c.bmb, f"{p} (block map)")
+                        if list(struct.unpack(f">{n}H", d.data[c.bmb * BLK:c.bmb * BLK + 2 * n])) != blocks:
+                            warns.append(f"{p}: its block map differs from the block list in its directory entry")
                 else:
                     nmap = (c.size - 1) // (BLK * 512) + 1
                     if c.bmb < 1 or c.bmb + nmap > nb:
@@ -642,12 +688,81 @@ def fsck_disk(d, full=False):
     if lost:
         warns.append(f"{len(lost)} blocks are marked used in the bitmap and belong to nothing: {ranges(lost, None if full else 12)}")
     stats["used"] = len(owner)
+    stats["owner"] = owner
     stats["free"] = sum(1 for b in range(nb) if not used(b))
     return errs, warns, stats
 
 
+def locate(spec):
+    """IMAGE or IMAGE@N -> (path of the image file, byte offset of the file system) for writing."""
+    m = re.match(r"(.+)@(\d+)$", spec)
+    path, part = (m.group(1), int(m.group(2))) if m and not os.path.exists(spec) else (spec, None)
+    if not os.path.isfile(path) or path.lower().endswith(".zip"):
+        raise FsError(f"{spec}: --fix needs an image file (not a library ID or a zip)")
+    if part is None:
+        return path, 0
+    with open(path, "rb") as f:
+        data = f.read()
+    for n, lo, hi in partitions(data):
+        if n == part:
+            return path, lo
+    raise FsError(f"{path}: no partition {part}")
+
+
+def fix_bitmap(spec, d, errs, owner, args):
+    """Make the bitmap say what the files own, as fscheck does: mark every owned block and
+    the root directory's area used, and free the used blocks nothing owns. Only the bitmap
+    blocks that change are written. With structural errors the owner list may be incomplete
+    (a directory that did not parse hides its files), so nothing is freed then."""
+    nb = d.nblocks
+    nbitmap = (nb + 8 * BLK - 1) // (8 * BLK)
+    old = d.data[d.bitmapstart * BLK:(d.bitmapstart + nbitmap) * BLK]
+    new = bytearray(old)
+    top = max(d.root.bmb + d.root.size, d.dirstart + d.ndirblocks)
+    mark, free = [], []
+    for b in range(nb):
+        bit, has = 0x80 >> (b & 7), old[b >> 3] & (0x80 >> (b & 7))
+        want = b in owner or b < top
+        if want and not has:
+            new[b >> 3] |= bit
+            mark.append(b)
+        elif has and not want and not errs:
+            new[b >> 3] &= ~bit
+            free.append(b)
+    if mark:
+        print(f"{spec}: marking {len(mark)} blocks used: {ranges(mark, 12)}")
+    if free:
+        print(f"{spec}: freeing {len(free)} blocks nothing owns: {ranges(free, 12)}")
+    if errs and any(b not in owner and old[b >> 3] & (0x80 >> (b & 7)) and b >= top for b in range(nb)):
+        print(f"{spec}: not freeing unowned blocks while there are errors")
+    if not mark and not free:
+        print(f"{spec}: the bitmap needs no change")
+        return False
+    path, off = locate(spec)
+    if args["backup"]:
+        if os.path.exists(args["backup"]):
+            raise FsError(f"{args['backup']} exists; not overwritten")
+        shutil.copyfile(path, args["backup"])
+        print(f"{spec}: copy of the image in {args['backup']}")
+    with open(path, "r+b") as f:
+        for i in range(nbitmap):
+            lo = i * BLK
+            if new[lo:lo + BLK] != old[lo:lo + BLK]:
+                f.seek(off + (d.bitmapstart + i) * BLK)
+                f.write(new[lo:lo + BLK])
+        f.flush()
+        os.fsync(f.fileno())
+    print(f"{spec}: bitmap written. The OS keeps its own copy of the bitmap: with the emulator "
+          f"stopped this is safe; start it again with a cold reset")
+    return True
+
+
 def cmd_fsck(args):
     status = 0
+    if args["fix"] and not (args["backup"] or args["nobackup"]):
+        raise FsError("--fix needs --backup FILE (a copy of the image is made first) or --no-backup")
+    if args["fix"] and args["backup"] and len(args["pos"]) > 1:
+        raise FsError("--backup names one file: fix one image at a time")
     for spec in args["pos"]:
         try:
             label, data = resolve(spec, args)
@@ -673,8 +788,19 @@ def cmd_fsck(args):
                 print(f"{spec}: {kind}: {m}")
             if not args["v"] and len(msgs) > 20:
                 print(f"{spec}: {len(msgs) - 20} more {kind}s (-v shows them)")
-        if errs:
+        if errs and not args["fix"]:
             status = 1
+        if args["fix"]:
+            if fix_bitmap(spec, d, errs, st["owner"], args):
+                label, data = resolve(spec, args)  # the result, checked again
+                d = Disk(data, label)
+                errs, warns, st = fsck_disk(d, args["v"])
+                for kind, msgs in (("error", errs), ("warning", warns)):
+                    for m in msgs[:20]:
+                        print(f"{spec}: {kind}: {m}")
+            print(f"{spec}: {'clean' if not errs and not warns else f'{len(errs)} errors, {len(warns)} warnings'}")
+            status = 1 if errs else status
+            continue
         print(f"{spec}: {'clean' if not errs and not warns else f'{len(errs)} errors, {len(warns)} warnings'}")
     return status
 
@@ -1180,6 +1306,55 @@ def cmd_mkminix(args):
     return 0
 
 
+# Command table: (group, [(command, arguments, what it does)]). Printed by "disklib.py"
+# with no arguments; a command given too few arguments prints its own line.
+USAGE = [
+    ("Library of disk images (docs/howto/disk-library.md)", [
+        ("import", "SRC... [--lib DIR] [--prefix NAME=PFX]", "unzip MSPP disk zips into the library"),
+        ("list", "[--lib DIR]", "the catalogue"),
+        ("path", "ID [--lib DIR]", "path of a library image, for --fd0 \"$(...)\""),
+        ("work", "ID [NAME] [--lib DIR]", "a writable copy in DIR/work/"),
+        ("find", "PATTERN [--lib DIR]", "find files (glob, any case) on all library disks"),
+    ]),
+    ("Read an image", [
+        ("ls", "IMAGE [DIR] [-R]", "list a directory"),
+        ("get", "IMAGE PATH [OUT]", "copy a file or directory tree out"),
+        ("check", "IMAGE...", "read every file and report damage"),
+        ("fsck", "[-v] IMAGE...", "check the structure (read-only)"),
+        ("parts", "DRIVE", "partition table of a SCSI drive image"),
+    ]),
+    ("Repair an image (stop the emulator first)", [
+        ("fsck", "--fix (--backup FILE | --no-backup) IMAGE", "rewrite the bitmap to match the files"),
+    ]),
+    ("Build an image", [
+        ("mkfs", "OUT DIR [--blocks N] [--name VOL] [--boot FILE] [--load PATH=ADDR]...",
+         "1616/OS file system from a host directory"),
+        ("mkscsi", "OUT FSIMAGE...", "SCSI drive image, one partition per file system"),
+        ("mkminix", "OUT PROTO [--map /PREFIX=DIR]... [--time SECONDS]", "Minix V1 file system from a prototype"),
+    ]),
+]
+
+
+def usage_text():
+    out = ["usage: disklib.py COMMAND [ARGUMENTS]", ""]
+    for group, rows in USAGE:
+        out.append(group + ":")
+        for cmd, argtext, what in rows:
+            out.append(f"  {cmd} {argtext}")
+            out.append(f"      {what}")
+        out.append("")
+    out += ["IMAGE is a library ID (a01, b004, sw12), a .raw file, a .zip holding one, or",
+            "DRIVE.img@N for partition N of a SCSI drive image (the memory board's /sN).",
+            "The library is DIR, else $APPLIX_DISKS, else software/disks.",
+            "", "disklib.py help    the full description: file system, fsck, drive images"]
+    return "\n".join(out)
+
+
+def command_usage(cmd):
+    return "\n".join(f"usage: disklib.py {c} {a}" for _, rows in USAGE for c, a, _ in rows if c == cmd)
+
+
+
 COMMANDS = {"import": (cmd_import, 1), "list": (cmd_list, 0), "path": (cmd_path, 1), "work": (cmd_work, 1),
             "ls": (cmd_ls, 1), "find": (cmd_find, 1), "get": (cmd_get, 2), "check": (cmd_check, 1),
             "fsck": (cmd_fsck, 1),
@@ -1187,11 +1362,17 @@ COMMANDS = {"import": (cmd_import, 1), "list": (cmd_list, 0), "path": (cmd_path,
 
 
 def main(argv):
-    if len(argv) < 2 or argv[1] not in COMMANDS:
-        print(__doc__.strip(), file=sys.stderr)
+    if len(argv) >= 2 and argv[1] in ("help", "-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if len(argv) < 2:
+        print(usage_text(), file=sys.stderr)
+        return 2
+    if argv[1] not in COMMANDS:
+        print(f"disklib: unknown command {argv[1]}\n\n{usage_text()}", file=sys.stderr)
         return 2
     fn, need = COMMANDS[argv[1]]
-    args = {"pos": [], "lib": None, "prefix": [], "R": False, "v": False, "blocks": None, "name": None, "map": [], "time": None, "boot": None, "load": []}
+    args = {"pos": [], "lib": None, "prefix": [], "R": False, "v": False, "blocks": None, "name": None, "map": [], "time": None, "boot": None, "load": [], "fix": False, "backup": None, "nobackup": False}
     it = iter(argv[2:])
     for a in it:
         if a == "--lib":
@@ -1208,10 +1389,16 @@ def main(argv):
             args["R"] = True
         elif a == "-v":
             args["v"] = True
+        elif a == "--fix":
+            args["fix"] = True
+        elif a == "--no-backup":
+            args["nobackup"] = True
+        elif a == "--backup":
+            args["backup"] = next(it, None)
         else:
             args["pos"].append(a)
     if len(args["pos"]) < need:
-        print(__doc__.strip(), file=sys.stderr)
+        print(command_usage(argv[1]), file=sys.stderr)
         return 2
     try:
         return fn(args)

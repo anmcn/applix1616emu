@@ -105,6 +105,25 @@ block map and blocks, and the bitmap against what the files own. It exits 1
 for an error: a block outside the disk, a block claimed by two files
 (cross-linked), a block a file owns that the bitmap calls free, or a
 directory or block map that does not fit the disk. A block marked used that
-no file owns is only a warning: the OS leaves a few behind (a001 has 25, and
-a disk that has been written to has more). The 1616/OS command `fscheck` does
-a similar job on the machine itself.
+no file owns is only a warning (a001 has one). A small file whose first blocks
+are listed in its directory entry still has a block map block, which the OS
+allocates and `fscheck` counts as the file's; `fsck` counts it too. The
+1616/OS command `fscheck` does a similar job on the machine itself, much more
+slowly (it searches every file for every block).
+
+To repair the bitmap, stop the emulator, then:
+
+```
+python3 tools/disklib.py fsck --fix --backup hdd.img.bak hdd.img@0
+```
+
+`--fix` rewrites the bitmap as `fscheck` does when you answer yes: it marks
+the blocks the files own and frees used blocks that nothing owns. It changes
+no file or directory. It frees nothing while the check shows errors, because a
+directory that does not parse hides its files, but it still marks owned blocks
+that the bitmap calls free. It needs `--backup FILE` (a copy of the whole
+image, made first, never overwritten) or `--no-backup`, and an image file, not
+a library ID. The OS keeps a copy of the bitmap in memory and writes it back,
+so run it with the emulator stopped and start the emulator again afterwards.
+Blocks shared by two files and other structure errors need a person; `fsck`
+only reports them.

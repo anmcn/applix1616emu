@@ -694,3 +694,70 @@ if [ -n "$B150" ] && command -v python3 >/dev/null; then
 else
     echo "ok   Hi-Tech C skipped (library disk b150 not present)"
 fi
+
+# 15. disklib fsck: a small V4.2 file (first blocks in the directory entry) keeps
+# its block map block, which counts as owned (no "lost" warning); --fix writes
+# the bitmap as fscheck does: marks owned blocks, frees unowned ones (not while
+# there are errors), needs --backup or --no-backup, and changes nothing else.
+python3 - "$T/mkfs3.img" "$T" <<'PY' || { echo "FAIL disklib fsck --fix: building the images"; exit 1; }
+import struct, sys
+img, t = bytearray(open(sys.argv[1], "rb").read()), sys.argv[2]
+B = 1024
+root = struct.unpack(">H", img[6:8])[0]
+def entry(name, d=root, nd=4):
+    for b in range(d, d + nd):
+        for i in range(0, B, 64):
+            o = b * B + i
+            if img[o:o + 32].split(b"\0")[0] == name:
+                return o
+def free_block():
+    bm = struct.unpack(">H", img[4:6])[0] * B
+    return next(b for b in range(1, 8999) if not img[bm + b // 8] & (0x80 >> (b & 7)))
+def setbit(c, b, on):
+    bm = struct.unpack(">H", c[4:6])[0] * B
+    c[bm + b // 8] = (c[bm + b // 8] | (0x80 >> (b & 7))) if on else (c[bm + b // 8] & ~(0x80 >> (b & 7)))
+# 1. F10 as a small file: its map block stays allocated, the entry lists the block
+c = bytearray(img)
+o = entry(b"F10")
+bm = struct.unpack(">H", c[o + 52:o + 54])[0]
+first = struct.unpack(">H", c[bm * B:bm * B + 2])[0]
+c[o + 50:o + 52] = struct.pack(">H", struct.unpack(">H", c[o + 50:o + 52])[0] | 128)
+c[o + 54:o + 56] = struct.pack(">H", 0xD742)
+c[o + 56:o + 58] = struct.pack(">H", first)
+open(t + "/ffb.img", "wb").write(c)
+# 2. a used block that nothing owns
+c = bytearray(img)
+setbit(c, free_block(), True)
+open(t + "/lostb.img", "wb").write(c)
+# 3. a lost block and a cross-linked block: nothing may be freed
+c = bytearray(open(t + "/fsck2.img", "rb").read())
+setbit(c, free_block(), True)
+open(t + "/lostx.img", "wb").write(c)
+PY
+python3 tools/disklib.py fsck "$T/ffb.img" | grep -q ': clean$' ||
+    { echo "FAIL disklib fsck: a small file's block map block is reported as lost"; exit 1; }
+python3 tools/disklib.py fsck "$T/lostb.img" | grep -q 'belong to nothing' ||
+    { echo "FAIL disklib fsck: a lost block is not reported"; exit 1; }
+python3 tools/disklib.py fsck --fix "$T/lostb.img" >/dev/null 2>&1 &&
+    { echo "FAIL disklib fsck --fix: accepted without --backup or --no-backup"; exit 1; }
+cp "$T/lostb.img" "$T/lostb.orig"
+python3 tools/disklib.py fsck --fix --backup "$T/lostb.bak" "$T/lostb.img" >/dev/null ||
+    { echo "FAIL disklib fsck --fix: a lost block was not fixed"; exit 1; }
+cmp -s "$T/lostb.bak" "$T/lostb.orig" || { echo "FAIL disklib fsck --fix: the backup differs from the image"; exit 1; }
+python3 tools/disklib.py fsck "$T/lostb.img" | grep -q ': clean$' ||
+    { echo "FAIL disklib fsck --fix: the image is not clean afterwards"; exit 1; }
+cp "$T/lostb.orig" "$T/lostb2.img"
+python3 tools/disklib.py fsck --fix --backup "$T/lostb.bak" "$T/lostb2.img" >/dev/null 2>&1 &&
+    { echo "FAIL disklib fsck --fix: overwrote an existing backup"; exit 1; }
+[ "$(cmp -l "$T/lostb.orig" "$T/lostb.img" | wc -l)" -le 1 ] ||
+    { echo "FAIL disklib fsck --fix: changed more than one bit"; exit 1; }
+# a bit cleared under a file (an error) is set again
+cp "$T/fsck1.img" "$T/fix1.img"
+python3 tools/disklib.py fsck --fix --no-backup "$T/fix1.img" >/dev/null &&
+    python3 tools/disklib.py fsck "$T/fix1.img" | grep -q ': clean$' ||
+    { echo "FAIL disklib fsck --fix: a bit cleared under a file was not set"; exit 1; }
+# with an error left (cross-linked blocks), nothing is freed
+python3 tools/disklib.py fsck --fix --no-backup "$T/lostx.img" > "$T/lostx.txt" || true
+grep -q 'not freeing' "$T/lostx.txt" && grep -q 'belong to nothing' "$T/lostx.txt" ||
+    { echo "FAIL disklib fsck --fix: freed blocks while there were errors"; exit 1; }
+echo "ok   disk library: fsck counts a small file's map block, --fix repairs the bitmap only"
