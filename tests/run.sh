@@ -761,3 +761,70 @@ python3 tools/disklib.py fsck --fix --no-backup "$T/lostx.img" > "$T/lostx.txt" 
 grep -q 'not freeing' "$T/lostx.txt" && grep -q 'belong to nothing' "$T/lostx.txt" ||
     { echo "FAIL disklib fsck --fix: freed blocks while there were errors"; exit 1; }
 echo "ok   disk library: fsck counts a small file's map block, --fix repairs the bitmap only"
+
+# 16. disklib put, mkdir, rm: files go in and come back identical, a full directory
+# grows, nothing is written when an operation fails, and the images stay fsck-clean.
+DL="python3 tools/disklib.py"
+rm -rf "$T/pw" && mkdir -p "$T/pw/base/sub" "$T/pw/many" "$T/pw/new/deep"
+printf 'one\n' > "$T/pw/base/a.txt"; printf 'two\n' > "$T/pw/base/sub/b.txt"
+python3 - "$T/pw" <<'PY'
+import os, sys
+r = sys.argv[1]
+open(r + "/new/empty", "wb").close()
+open(r + "/new/small", "wb").write(b"hello\n")
+open(r + "/new/three.bin", "wb").write(bytes(i * 5 % 251 for i in range(3000)))
+open(r + "/new/deep/big.bin", "wb").write(bytes(i * 7 % 251 for i in range(600 * 1024 + 5)))  # two block map blocks
+for i in range(70):
+    open(f"{r}/many/m{i:02d}", "wb").write(b"%d\n" % i)
+PY
+$DL mkfs "$T/pw/p.img" "$T/pw/base" --blocks 2000 >/dev/null || { echo "FAIL disklib put: mkfs"; exit 1; }
+free() { $DL fsck "$1" | sed -n 's/.* \([0-9]*\) free$/\1/p'; }
+clean() { $DL fsck "$1" | grep -q ': clean$'; }
+same() { $DL get "$1" "$2" "$T/pw/got" >/dev/null && cmp -s "$T/pw/got" "$3"; rm -f "$T/pw/got"; }
+free0=$(free "$T/pw/p.img")
+# a tree, a file under a new name, and a file into a directory
+$DL put "$T/pw/p.img" "$T/pw/new" /newtree >/dev/null && $DL put "$T/pw/p.img" "$T/pw/new/small" /sub/renamed.txt >/dev/null &&
+    $DL put "$T/pw/p.img" "$T/pw/new/three.bin" /sub >/dev/null || { echo "FAIL disklib put: could not put"; exit 1; }
+clean "$T/pw/p.img" || { echo "FAIL disklib put: the image is not clean after put"; exit 1; }
+same "$T/pw/p.img" /newtree/deep/big.bin "$T/pw/new/deep/big.bin" && same "$T/pw/p.img" /newtree/empty "$T/pw/new/empty" &&
+    same "$T/pw/p.img" /SUB/RENAMED.TXT "$T/pw/new/small" && same "$T/pw/p.img" /sub/three.bin "$T/pw/new/three.bin" &&
+    same "$T/pw/p.img" /a.txt "$T/pw/base/a.txt" || { echo "FAIL disklib put: a file did not read back the same"; exit 1; }
+# rm gives the blocks back
+$DL rm "$T/pw/p.img" /sub/renamed.txt /sub/three.bin >/dev/null && $DL rm "$T/pw/p.img" /newtree 2>/dev/null && { echo "FAIL disklib rm: removed a directory without -r"; exit 1; }
+$DL rm -r "$T/pw/p.img" /newtree >/dev/null && clean "$T/pw/p.img" && [ "$(free "$T/pw/p.img")" = "$free0" ] ||
+    { echo "FAIL disklib rm: the free blocks are not back, or the image is not clean"; exit 1; }
+# mkdir
+$DL mkdir "$T/pw/p.img" /d1 /d1/d2 >/dev/null && $DL ls "$T/pw/p.img" /d1 | grep -q '/D1/D2/\|/d1/d2/' && clean "$T/pw/p.img" ||
+    { echo "FAIL disklib mkdir"; exit 1; }
+# a full directory (a new one holds 64) grows
+$DL put "$T/pw/p.img" "$T/pw/many"/* / >/dev/null && clean "$T/pw/p.img" && same "$T/pw/p.img" /m69 "$T/pw/many/m69" &&
+    same "$T/pw/p.img" /m00 "$T/pw/many/m00" && same "$T/pw/p.img" /a.txt "$T/pw/base/a.txt" ||
+    { echo "FAIL disklib put: a full directory did not grow, or lost a file"; exit 1; }
+# failures leave the image as it was
+cp "$T/pw/p.img" "$T/pw/p.before"
+$DL put "$T/pw/p.img" "$T/pw/new/small" /a.txt >/dev/null 2>&1 && { echo "FAIL disklib put: replaced a file without -f"; exit 1; }
+$DL put "$T/pw/p.img" "$T/pw/new/small" /nodir/x >/dev/null 2>&1 && { echo "FAIL disklib put: into a missing directory"; exit 1; }
+$DL put "$T/pw/p.img" "$T/pw/new/small" "/$(printf 'x%.0s' $(seq 40))" >/dev/null 2>&1 && { echo "FAIL disklib put: a name over 31 characters"; exit 1; }
+head -c 3000000 /dev/zero > "$T/pw/huge"
+$DL put "$T/pw/p.img" "$T/pw/huge" /huge >/dev/null 2>&1 && { echo "FAIL disklib put: a file bigger than the disk"; exit 1; }
+cmp -s "$T/pw/p.img" "$T/pw/p.before" || { echo "FAIL disklib put: a failed put changed the image"; exit 1; }
+$DL put -f "$T/pw/p.img" "$T/pw/new/small" /a.txt >/dev/null && same "$T/pw/p.img" /a.txt "$T/pw/new/small" && clean "$T/pw/p.img" ||
+    { echo "FAIL disklib put -f: did not replace"; exit 1; }
+python3 -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[2], 'w'); z.write(sys.argv[1], 'p.raw')" "$T/pw/p.img" "$T/pw/p.zip"
+$DL put "$T/pw/p.zip" "$T/pw/new/small" /x >/dev/null 2>&1 && { echo "FAIL disklib put: wrote into a zip"; exit 1; }
+# the OS reads what put wrote: put a Hi-Tech program on a copy of b150 and run it (needs b150)
+B150=$(ls "$SW"/disks/b150-*.raw 2>/dev/null | head -1)
+if [ -n "$B150" ] && [ -x tools/hitech.sh ]; then
+    printf '#include <syscalls.h>\nmain(argc, argv)\nint argc;\nchar **argv;\n{\n\tPRINTF("put ok, %%d args\\n", argc - 1);\n}\n' > "$T/pw/pt.c"
+    APPLIX_DISKS="$SW/disks" tools/hitech.sh -o "$T/pw/pt.xrel" "$T/pw/pt.c" >/dev/null 2>&1 || { echo "FAIL disklib put: building the test program"; exit 1; }
+    cp "$B150" "$T/pw/b150.raw" && chmod u+w "$T/pw/b150.raw"
+    $DL mkdir "$T/pw/b150.raw" /putdir >/dev/null && $DL put "$T/pw/b150.raw" "$T/pw/pt.xrel" /putdir >/dev/null ||
+        { echo "FAIL disklib put: into a library disk copy"; exit 1; }
+    : > "$T/pw/sa.txt"
+    timeout 120 $EMU --headless --fd0 "$T/pw/b150.raw" --seconds 50 --keys-at 25 --keys '/f0/putdir/pt a b >sa:\n' \
+        --serial-a "file:$T/pw/sa.txt" >/dev/null 2>&1
+    grep -q 'put ok, 2 args' "$T/pw/sa.txt" || { echo "FAIL disklib put: the OS did not run the program put on the disk"; exit 1; }
+    echo "ok   disk library: put, mkdir and rm; a program put on a disk runs on the 1616"
+else
+    echo "ok   disk library: put, mkdir and rm (run on the 1616 skipped: b150 or hitech.sh not present)"
+fi

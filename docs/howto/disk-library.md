@@ -127,3 +127,35 @@ a library ID. The OS keeps a copy of the bitmap in memory and writes it back,
 so run it with the emulator stopped and start the emulator again afterwards.
 Blocks shared by two files and other structure errors need a person; `fsck`
 only reports them.
+
+## Putting files on an image
+
+`disklib.py put`, `mkdir` and `rm` change an image in place, on a floppy image
+or a drive's partition (`drive.img@0`), without the emulator:
+
+```
+python3 tools/disklib.py put hdd.img@0 hello.xrel /bin
+python3 tools/disklib.py put hdd.img@0 myproject /src/myproject
+python3 tools/disklib.py put -f hdd.img@0 new.xrel /bin/old.xrel
+python3 tools/disklib.py mkdir hdd.img@0 /src /src/extra
+python3 tools/disklib.py rm -r hdd.img@0 /src/extra
+```
+
+- If DEST is a directory that exists, the sources go inside it (a directory is
+  copied with what it holds). Otherwise DEST is the new name, in a directory
+  that exists, and there can be only one source.
+- A file of the same name is replaced only with `-f`. Names keep the case you
+  give and are matched ignoring case, as the OS does. `--load HEX` sets the load
+  address of a `.exec` file.
+- A directory with no free slot is moved to a run of blocks 4 longer.
+- Before writing, the result is checked as `fsck` does. If it has an error the
+  image did not already have, nothing is written. Only the blocks that changed
+  are written, and a failed command leaves the image as it was.
+- Stop the emulator first. The OS keeps copies of the bitmap and the directories
+  in memory and writes them back, so a change made under a running emulator can
+  be lost, or can corrupt the disk. Make a copy of the image before the first
+  try (`cp`, or `--backup` for `fsck --fix`; `put` has no backup option).
+
+A file goes in as a block map and one block number per data block, as `mkfs`
+does, rather than the V4.2 form with the first blocks in the directory entry;
+the OS reads both.

@@ -42,6 +42,23 @@ fsck
     file's block map block counts as owned (the OS keeps one for every file,
     as fscheck does).
 
+put, mkdir, rm
+    Change the file system in the image in place: put copies host files (or whole
+    directories) in, mkdir makes directories, rm removes files (-r: directories
+    and what they hold). IMAGE must be an image file (IMAGE@N for a partition).
+      - put DEST: an existing directory gets the sources inside it; otherwise
+        DEST is the new name, in a directory that exists (one source only).
+      - -f replaces a file of the same name. Names keep the case given, and are
+        matched ignoring case, as the OS does. --load gives a .exec file its
+        load address (HEX, or NAME=HEX for one of several).
+      - A directory that is full is moved to a run 4 blocks longer.
+      - Files are written with a block map and one block number per data block,
+        as mkfs does. Everything is checked with fsck before any block is written,
+        and nothing is written if the result has an error the image did not
+        already have.
+      - Stop the emulator first: the OS holds copies of the bitmap and
+        directories in memory.
+
 fsck --fix
     Rewrites the bitmap as fscheck's "Write them out" does: it marks the blocks
     the files own and frees used blocks nothing owns, and changes nothing else
@@ -976,6 +993,322 @@ def cmd_mkfs(args):
     print(f"{out}: {nblocks} blocks, {used} used")
     return 0
 
+# ---- writing: put, mkdir, rm ----
+#
+# The image is changed in memory, the result is checked with fsck, and only the
+# blocks that differ are written back. Files are written as the OS reads any
+# file: a block map, then data blocks, one block number per entry. The OS keeps
+# its own copy of the bitmap and directories while it runs: use these on an image
+# the emulator is not running.
+
+GROW = 4  # blocks added when a directory is full
+
+
+class Dir:
+    """A directory being changed: where its blocks are, and where its entry is
+    (None for the root, whose entry is in the root block)."""
+
+    def __init__(self, bmb, size, loc):
+        self.bmb, self.size, self.loc = bmb, size, loc
+
+
+class Writer:
+    def __init__(self, data, label):
+        self.label = label
+        self.orig = bytes(data)
+        self.data = bytearray(data)
+        self.refresh()
+        self.cursor = 0
+        self.stats = {"files": 0, "dirs": 0, "removed": 0, "blocks": 0}
+
+    def refresh(self):
+        self.d = Disk(self.data, self.label)
+        self.nb = self.d.nblocks
+        self.bm = self.d.bitmapstart * BLK
+
+    # -- the bitmap --
+    def used(self, b):
+        return self.data[self.bm + (b >> 3)] & (0x80 >> (b & 7))
+
+    def mark(self, b, on):
+        if on:
+            self.data[self.bm + (b >> 3)] |= 0x80 >> (b & 7)
+        else:
+            self.data[self.bm + (b >> 3)] &= ~(0x80 >> (b & 7)) & 0xFF
+
+    def alloc_run(self, n):
+        """n consecutive free blocks, first fit from the last allocation; None if there is no run."""
+        if n <= 0:
+            return None
+        for lo, hi in ((self.cursor, self.nb), (1, min(self.cursor + n, self.nb))):
+            run = 0
+            for b in range(lo, hi):
+                run = 0 if self.used(b) else run + 1
+                if run == n:
+                    first = b - n + 1
+                    for k in range(first, b + 1):
+                        self.mark(k, True)
+                    self.cursor = b + 1
+                    self.stats["blocks"] += n
+                    return first
+        return None
+
+    def free(self, blocks):
+        for b in blocks:
+            self.mark(b, False)
+        self.stats["blocks"] -= len(blocks)
+
+    def free_count(self):
+        return sum(1 for b in range(self.nb) if not self.used(b))
+
+    # -- directories --
+    def slots(self, dr):
+        for b in range(dr.bmb, dr.bmb + dr.size):
+            for off in range(0, BLK, DIRENT):
+                yield b, off, self.data[b * BLK + off:b * BLK + off + DIRENT]
+
+    def find(self, dr, name):
+        for b, off, raw in self.slots(dr):
+            if raw[0] and Entry(raw).name.lower() == name.lower():
+                return b, off, Entry(raw)
+        return None
+
+    def open_dir(self, path):
+        """The Dir for a path of directories from the root."""
+        e = self.d.root
+        dr = Dir(e.bmb, e.size, None)
+        done = ""
+        for part in [p for p in path.split("/") if p]:
+            done += "/" + part
+            hit = self.find(dr, part)
+            if not hit or not hit[2].is_dir:
+                raise FsError(f"{done}: {'not found' if not hit else 'not a directory'}")
+            dr = Dir(hit[2].bmb, hit[2].size, (hit[0], hit[1]))
+        return dr
+
+    def kind_of(self, path):
+        """A Dir if path is a directory, "file" if it is a file, None if it is not there."""
+        parts = [p for p in path.split("/") if p]
+        if not parts:
+            return self.open_dir("")
+        parent = self.open_dir("/".join(parts[:-1]))
+        hit = self.find(parent, parts[-1])
+        if not hit:
+            return None
+        return Dir(hit[2].bmb, hit[2].size, (hit[0], hit[1])) if hit[2].is_dir else "file"
+
+    def set_dir_fields(self, dr):
+        """Write dr's block run into its entry (and the root block's copy of the root's)."""
+        if dr.loc is None:
+            struct.pack_into(">HH", self.data, 6, dr.bmb, dr.size)
+            base = 18
+        else:
+            base = dr.loc[0] * BLK + dr.loc[1]
+        struct.pack_into(">i", self.data, base + 46, dr.size)
+        struct.pack_into(">H", self.data, base + 52, dr.bmb)
+        self.refresh()
+
+    def grow(self, dr):
+        new = self.alloc_run(dr.size + GROW)
+        if new is None:
+            raise FsError("the disk has no room to make a directory bigger")
+        old = dr.bmb, dr.size
+        self.data[new * BLK:(new + dr.size) * BLK] = self.data[old[0] * BLK:(old[0] + old[1]) * BLK]
+        self.data[(new + dr.size) * BLK:(new + dr.size + GROW) * BLK] = bytes(GROW * BLK)
+        self.free(range(old[0], old[0] + old[1]))
+        dr.bmb, dr.size = new, dr.size + GROW
+        self.set_dir_fields(dr)
+
+    def add(self, dr, raw):
+        for b, off, cur in self.slots(dr):
+            if not cur[0]:
+                self.data[b * BLK + off:b * BLK + off + DIRENT] = raw
+                return b, off
+        self.grow(dr)
+        return self.add(dr, raw)
+
+    # -- files --
+    def owned(self, e):
+        """Every block a file or directory entry owns."""
+        if e.is_dir:
+            return list(range(e.bmb, e.bmb + e.size))
+        n = (e.size + BLK - 1) // BLK
+        if n == 0:
+            return []
+        if e.size <= MAXFFSIZE and e.statbits & HASFFB and e.magic == V4_2MAGIC and e.ffblocks[0] > 7:
+            return list(e.ffblocks[:n]) + [e.bmb]
+        nmap = (e.size - 1) // (BLK * 512) + 1
+        return list(range(e.bmb, e.bmb + nmap)) + self.d.blocks_of(e)
+
+    def remove(self, dr, name, recursive=False):
+        hit = self.find(dr, name)
+        if not hit:
+            raise FsError(f"{name}: not found")
+        b, off, e = hit
+        if e.is_dir:
+            sub = Dir(e.bmb, e.size, (b, off))
+            kids = [Entry(r).name for _, _, r in self.slots(sub) if r[0]]
+            if kids and not recursive:
+                raise FsError(f"{e.name}: directory not empty (-r removes it and what it holds)")
+            for k in kids:
+                self.remove(sub, k, True)
+        self.free(self.owned(e))
+        self.data[b * BLK + off:b * BLK + off + DIRENT] = bytes(DIRENT)
+        self.stats["removed"] += 1
+
+    @staticmethod
+    def check_name(name):
+        raw = name.encode("latin-1", "replace")
+        if not raw or len(raw) > 31 or any(c < 0x20 or c > 0x7E or c == 0x2F for c in raw):
+            raise FsError(f"{name!r}: not a 1616/OS file name (1 to 31 printable characters, no '/')")
+
+    def entry(self, name, date, size, statbits, bmb, load=0):
+        return struct.pack(">32s8sHIiHHH4H", name.encode("latin-1"), date, 0, load, size, statbits, bmb, 0, 0, 0, 0, 0)
+
+    @staticmethod
+    def stamp(t):
+        t = time.localtime(t)
+        return bytes([t.tm_year % 100, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, 0, 0])
+
+    def put_file(self, dr, name, content, mtime, load=0, force=False):
+        self.check_name(name)
+        old = self.find(dr, name)
+        if old:
+            if old[2].is_dir:
+                raise FsError(f"{name}: a directory of that name exists")
+            if not force:
+                raise FsError(f"{name}: exists (-f replaces it)")
+            self.remove(dr, name)
+        n = (len(content) + BLK - 1) // BLK
+        bmb = 0
+        if n:
+            nmap = (n - 1) // 512 + 1
+            run = self.alloc_run(nmap + n)
+            if run is not None:
+                bmb, blocks = run, list(range(run + nmap, run + nmap + n))
+            else:  # no run that long: the map first, then single blocks wherever there are
+                bmb = self.alloc_run(nmap)
+                blocks = [self.alloc_run(1) for _ in range(n)] if bmb is not None else [None]
+                if bmb is None or None in blocks:
+                    raise FsError(f"{name}: the disk is full")
+            table = struct.pack(f">{n}H", *blocks)
+            self.data[bmb * BLK:bmb * BLK + len(table)] = table
+            for i, blk in enumerate(blocks):
+                chunk = content[i * BLK:(i + 1) * BLK]
+                self.data[blk * BLK:(blk + 1) * BLK] = chunk + bytes(BLK - len(chunk))
+        self.add(dr, self.entry(name, self.stamp(mtime), len(content), 0, bmb, load))
+        self.stats["files"] += 1
+
+    def mkdir(self, dr, name, mtime=None):
+        self.check_name(name)
+        if self.find(dr, name):
+            raise FsError(f"{name}: exists")
+        start = self.alloc_run(GROW)
+        if start is None:
+            raise FsError(f"{name}: the disk is full")
+        self.data[start * BLK:(start + GROW) * BLK] = bytes(GROW * BLK)
+        loc = self.add(dr, self.entry(name, self.stamp(mtime if mtime is not None else time.time()), GROW, DIRECTORY, start))
+        self.stats["dirs"] += 1
+        return Dir(start, GROW, loc)
+
+    def put_tree(self, dr, path, name, args, loads):
+        if os.path.isdir(path):
+            sub = self.find(dr, name)
+            if sub and not sub[2].is_dir:
+                raise FsError(f"{name}: a file of that name exists")
+            sd = Dir(sub[2].bmb, sub[2].size, (sub[0], sub[1])) if sub else self.mkdir(dr, name, os.stat(path).st_mtime)
+            for n in sorted(os.listdir(path)):
+                self.put_tree(sd, os.path.join(path, n), n, args, loads)
+        else:
+            with open(path, "rb") as f:
+                content = f.read()
+            if args["v"]:
+                print(f"  {path} -> {name} ({len(content)} bytes)")
+            self.put_file(dr, name, content, os.stat(path).st_mtime, loads.get(name.lower(), loads.get("", 0)), args["f"])
+
+    def commit(self, spec):
+        """Check the result, then write the blocks that changed."""
+        before = fsck_disk(Disk(self.orig, self.label))[0]
+        errs = fsck_disk(self.d)[0]
+        new = [m for m in errs if m not in before]
+        if new:
+            raise FsError("not written: the result would have errors:\n  " + "\n  ".join(new[:5]))
+        path, off = locate(spec)
+        changed = [b for b in range(self.nb)
+                   if self.data[b * BLK:(b + 1) * BLK] != self.orig[b * BLK:(b + 1) * BLK]]
+        with open(path, "r+b") as f:
+            for b in changed:
+                f.seek(off + b * BLK)
+                f.write(self.data[b * BLK:(b + 1) * BLK])
+            f.flush()
+            os.fsync(f.fileno())
+        return len(changed)
+
+
+def writer_for(spec, args):
+    label, data = resolve(spec, args)
+    if is_minix(data):
+        raise FsError(f"{spec}: a Minix file system; put, mkdir and rm change 1616/OS file systems only")
+    locate(spec)  # an image file, not a library ID or a zip
+    return Writer(data, label)
+
+
+def finish(w, spec, what):
+    n = w.commit(spec)
+    print(f"{spec}: {what}; {n} blocks written, {w.free_count()} free")
+    print(f"{spec}: if an emulator has this image open, stop it first: the OS keeps its own copy of the bitmap")
+    return 0
+
+
+def cmd_put(args):
+    spec, srcs, dest = args["pos"][0], args["pos"][1:-1], args["pos"][-1]
+    for s in srcs:
+        if not os.path.exists(s):
+            raise FsError(f"{s}: no such file or directory")
+    loads = {}
+    for item in args["load"]:
+        name, eq, addr = item.rpartition("=") if "=" in item else ("", "", item)
+        try:
+            loads[name.strip("/").lower()] = int(addr.lstrip("$"), 16)
+        except ValueError:
+            raise FsError(f"--load {item}: want HEXADDR or NAME=HEXADDR")
+    w = writer_for(spec, args)
+    parts = [p for p in dest.split("/") if p]
+    target = w.kind_of(dest)
+    if isinstance(target, Dir):  # DEST is a directory: the sources go inside it
+        for s in srcs:
+            w.put_tree(target, s, os.path.basename(os.path.normpath(s)), args, loads)
+    else:  # DEST is the new name, in a directory that exists
+        if len(srcs) > 1:
+            raise FsError(f"{dest}: not a directory; with several sources it must be")
+        if not parts:
+            raise FsError("DEST is empty")
+        w.put_tree(w.open_dir("/".join(parts[:-1])), srcs[0], parts[-1], args, loads)
+    return finish(w, spec, f"wrote {w.stats['files']} files, {w.stats['dirs']} directories")
+
+
+def cmd_mkdir(args):
+    spec = args["pos"][0]
+    w = writer_for(spec, args)
+    for path in args["pos"][1:]:
+        parts = [p for p in path.split("/") if p]
+        if not parts:
+            raise FsError(f"{path}: not a directory name")
+        w.mkdir(w.open_dir("/".join(parts[:-1])), parts[-1])
+    return finish(w, spec, f"made {w.stats['dirs']} directories")
+
+
+def cmd_rm(args):
+    spec = args["pos"][0]
+    w = writer_for(spec, args)
+    for path in args["pos"][1:]:
+        parts = [p for p in path.split("/") if p]
+        if not parts:
+            raise FsError("the root directory cannot be removed")
+        w.remove(w.open_dir("/".join(parts[:-1])), parts[-1], args["R"])
+    return finish(w, spec, f"removed {w.stats['removed']} entries")
+
+
 # ---- Minix V1 file system (Applix Minix: b066 to b069, docs/howto/minix.md) ----
 #
 # Block 0 boot (unused), 1 super block, then the inode map, the zone map, the
@@ -1323,7 +1656,11 @@ USAGE = [
         ("fsck", "[-v] IMAGE...", "check the structure (read-only)"),
         ("parts", "DRIVE", "partition table of a SCSI drive image"),
     ]),
-    ("Repair an image (stop the emulator first)", [
+    ("Change an image (stop the emulator first)", [
+        ("put", "IMAGE SRC... DEST [-f] [-v] [--load HEX | --load NAME=HEX]...",
+         "copy host files or directories into the image; DEST is a directory, or a new name"),
+        ("mkdir", "IMAGE PATH...", "make directories"),
+        ("rm", "IMAGE PATH... [-r]", "remove files, or directories with -r"),
         ("fsck", "--fix (--backup FILE | --no-backup) IMAGE", "rewrite the bitmap to match the files"),
     ]),
     ("Build an image", [
@@ -1357,7 +1694,7 @@ def command_usage(cmd):
 
 COMMANDS = {"import": (cmd_import, 1), "list": (cmd_list, 0), "path": (cmd_path, 1), "work": (cmd_work, 1),
             "ls": (cmd_ls, 1), "find": (cmd_find, 1), "get": (cmd_get, 2), "check": (cmd_check, 1),
-            "fsck": (cmd_fsck, 1),
+            "fsck": (cmd_fsck, 1), "put": (cmd_put, 3), "mkdir": (cmd_mkdir, 2), "rm": (cmd_rm, 2),
             "parts": (cmd_parts, 1), "mkscsi": (cmd_mkscsi, 2), "mkfs": (cmd_mkfs, 2), "mkminix": (cmd_mkminix, 2)}
 
 
@@ -1372,7 +1709,7 @@ def main(argv):
         print(f"disklib: unknown command {argv[1]}\n\n{usage_text()}", file=sys.stderr)
         return 2
     fn, need = COMMANDS[argv[1]]
-    args = {"pos": [], "lib": None, "prefix": [], "R": False, "v": False, "blocks": None, "name": None, "map": [], "time": None, "boot": None, "load": [], "fix": False, "backup": None, "nobackup": False}
+    args = {"pos": [], "lib": None, "prefix": [], "R": False, "v": False, "blocks": None, "name": None, "map": [], "time": None, "boot": None, "load": [], "f": False, "fix": False, "backup": None, "nobackup": False}
     it = iter(argv[2:])
     for a in it:
         if a == "--lib":
@@ -1385,8 +1722,10 @@ def main(argv):
             args["load"].append(next(it, ""))
         elif a in ("--blocks", "--name", "--time", "--boot"):
             args[a[2:]] = next(it, None)
-        elif a == "-R":
+        elif a in ("-R", "-r"):
             args["R"] = True
+        elif a == "-f":
+            args["f"] = True
         elif a == "-v":
             args["v"] = True
         elif a == "--fix":
