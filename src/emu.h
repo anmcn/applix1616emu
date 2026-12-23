@@ -11,6 +11,7 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 
+extern const char emu_version[]; /* tools/version.sh, made by the Makefile */
 extern u32 g_cpu_hz;     /* 7.5 MHz (68000) or 15 MHz (68010) */
 extern u32 g_line_cycles; /* CPU cycles per 15625 Hz scan line */
 #define CPU_HZ g_cpu_hz

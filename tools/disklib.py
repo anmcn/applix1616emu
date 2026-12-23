@@ -1823,7 +1823,19 @@ COMMANDS = {"import": (cmd_import, 1), "list": (cmd_list, 0), "path": (cmd_path,
             "parts": (cmd_parts, 1), "mkscsi": (cmd_mkscsi, 2), "mkfs": (cmd_mkfs, 2), "mkminix": (cmd_mkminix, 2)}
 
 
+def version():
+    """The emulator release this copy belongs to: VERSION beside tools/."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "VERSION")) as f:
+            return f.read().strip()
+    except OSError:
+        return "unknown"
+
+
 def main(argv):
+    if len(argv) >= 2 and argv[1] in ("version", "--version"):
+        print(f"disklib {version()}")
+        return 0
     if len(argv) >= 2 and argv[1] in ("help", "-h", "--help"):
         print(__doc__.strip())
         return 0

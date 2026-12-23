@@ -1,4 +1,8 @@
 build/
+build-dist/
+dist/
+# The control socket of a local run.
+/sock
 /*.ppm
 /*.png
 *.img

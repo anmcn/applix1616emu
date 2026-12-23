@@ -3,7 +3,9 @@
 An emulator for the Applix 1616, a 68000-based kit computer designed in
 Australia in the mid-1980s. It has 1616/OS V4.7x built in and also runs the
 original ROMs (tested with V4.5a). It boots to the shell, and with the SSDCC
-disk co-processor card it runs software from floppy and SCSI hard disk images.
+disk co-processor card it runs software from floppy and SCSI hard disk images,
+either through a fast model of the card's command protocol or by running the
+card's own Z80 firmware.
 
 It is written in C, uses the [Musashi](https://github.com/kstenerud/Musashi)
 68000 core and SDL2, and ignores the MMU.
@@ -20,19 +22,33 @@ It is written in C, uses the [Musashi](https://github.com/kstenerud/Musashi)
 - XT keyboard, sound (live, or recorded to a WAV file), and both SCC serial
   channels (stdio, pty, TCP, file, a host serial port for a terminal or
   modem, or a Mouse Systems or Microsoft serial mouse).
-- The SSDCC card at the command level: `/f0` and `/f1` floppies and `/h0` and
-  `/h1` SCSI disks, from image files.
+- The SSDCC disk co-processor card, at two levels:
+  - Command level (the default): the emulator answers the card's protocol
+    itself. `/f0` and `/f1` floppies and `/h0` and `/h1` SCSI disks come from
+    image files, with no firmware needed and a fast start.
+  - Z80 level (`--ssdcc-rom FILE`): the card's Z80 runs its own firmware, with
+    the WD1772 floppy controller, the card's NCR5380 SCSI interface and its
+    Z8530 serial ports (`--ssdcc-serial-a/b`). The Applix V2.2 ROM,
+    Greyham's replacement firmware and ZRDOS (CP/M 2.2 on the card) all run,
+    as do sector-level floppy access and formatting.
 - The memory board's NCR5380 SCSI interface, with its wait state generator,
   and whole-drive disk images: `/s0` to `/s3` through the `scsidvr` driver.
+  As on a real 1616, the ROM has no driver of its own for this interface, so
+  `scsidvr` is loaded at boot from `mrdrivers` on a floppy or SSDCC disk.
 - A control socket for changing disks and serial devices, resetting and
-  typing while running
-  (`tools/emu1616ctl`), and a disk library tool (`tools/disklib.py`).
+  typing while running (`tools/emu1616ctl`).
+- A host bridge (`--bridge`): with its driver in the guest, the control socket
+  copies files in and out of a running 1616/OS and runs commands there.
+- A disk tool (`tools/disklib.py`) that unpacks the disk library, and lists,
+  extracts, adds and removes files on 1616/OS images, checks and repairs
+  their file systems, and manages the `mrdrivers` file, all without running
+  the emulator.
 - Headless runs with screen dumps, instruction tracing, breakpoints and a
   disassembler, for debugging.
 
-Not yet done: the SSDCC's own Z80, and booting straight from the memory board's
-SCSI (ROM V4.5a needs its driver loaded from another disk first). See the open
-items in [docs/emulator-design.md](docs/emulator-design.md).
+What is not done yet is in the open items of
+[docs/emulator-design.md](docs/emulator-design.md) and
+[docs/ssdcc-emulation.md](docs/ssdcc-emulation.md).
 
 ## ROM
 
@@ -42,9 +58,40 @@ source Andrew Morton published, with fixes (see
 being included. To run another ROM, such as the 1991 V4.5a, give its two
 halves with `--rom-h` (U25, even addresses) and `--rom-l` (U26, odd).
 
-No Applix software or disk images are included.
-[docs/howto/disk-library.md](docs/howto/disk-library.md) says where to
-download them and how to unpack them for the tools and tests.
+## Software and disk images
+
+No Applix software, disk images or SSDCC firmware are included. The Microbee
+Software Preservation Project (MSPP) keeps the Applix 1616 disk collections
+(Collection A, Collection B and the shareware disks), EPROM images and
+documentation at
+[microbee-mspp.org](https://www.microbee-mspp.org/repository/?repo=retro&path=Vintage%2FApplix_1616).
+[docs/howto/disk-library.md](docs/howto/disk-library.md) says how to download
+them and unpack them into a library for the tools, the howtos and the tests.
+
+## Howtos
+
+Step-by-step guides in [docs/howto](docs/howto), using the MSPP disks:
+
+- [disk-library.md](docs/howto/disk-library.md): download and unpack the
+  disk collections, find and extract files, put files on an image, and check
+  and repair a file system.
+- [system-disk.md](docs/howto/system-disk.md): build a SCSI hard disk that
+  boots 1616/OS with a `/bin` of utilities, editors and archivers.
+- [hitech-c.md](docs/howto/hitech-c.md): compile C programs with the original
+  Hi-Tech C compiler, running in the emulator.
+- [mgr.md](docs/howto/mgr.md): the MGR window system.
+- [sseg.md](docs/howto/sseg.md): the SSEG graphics and windowing library.
+- [minix.md](docs/howto/minix.md): Applix Minix, booted to a login prompt.
+- [zrdos.md](docs/howto/zrdos.md): ZRDOS (CP/M 2.2) on the SSDCC's Z80.
+- [greyham.md](docs/howto/greyham.md): Greyham's SSDCC firmware, with its
+  disk cache and logical drives.
+
+## Binary release
+
+Each release on GitHub has a Linux x86-64 bundle,
+`emu1616-VERSION-linux-x86_64.tar.gz`, with SDL2 included. Unpack it anywhere
+and run `bin/emu1616`; its `INSTALL.txt` gives the requirements. Other
+platforms build from source.
 
 ## Building
 
@@ -58,8 +105,21 @@ You need a C compiler, `make`, `pkg-config` and the SDL2 development package
 its halves are in `rom/1616_U25H.rom` and `rom/1616_U26L.rom`. The screens
 were recorded with V4.5a, the reference: other ROMs must match it below the
 start-up banner. `tests/run.sh --rom-h FILE --rom-l FILE` runs the suite on
-any ROM. The disk tests are skipped when the disk collection under
-`software/` is not present.
+any ROM. The disk tests are skipped when the disk collection is not present
+(`$APPLIX_SOFTWARE`, else `software/` in or beside the repository).
+
+## Versions
+
+The version is in `VERSION`, and `emu1616 --version`, `--help` and the control
+socket's `status` show it. A build from git between releases adds the commit,
+as in `1.0.0-3-gabc1234`. [CHANGES.md](CHANGES.md) lists what each release
+changed.
+
+To release: set `VERSION`, add its section to `CHANGES.md`, commit, then tag
+and push the tag (`git tag v1.0.0 && git push origin v1.0.0`). The workflow in
+`.github/workflows/ci.yml` builds and tests every push, and on a tag runs
+`tools/mkdist.sh --release` and attaches the bundle to a GitHub release.
+`make dist` builds the same bundle locally, in `dist/`.
 
 ## Running
 
@@ -93,8 +153,8 @@ Keys in the window:
 - [docs/software-notes.md](docs/software-notes.md): running MGR and SSEG, and
   their mouse settings.
 - [docs/ssdcc-hard-disk.md](docs/ssdcc-hard-disk.md) and
-  [docs/ssdcc-emulation.md](docs/ssdcc-emulation.md): the SSDCC card and the
-  plan for emulating it fully.
+  [docs/ssdcc-emulation.md](docs/ssdcc-emulation.md): the SSDCC card's hard
+  disks, and how both levels of the card are emulated.
 - [docs/bridge.md](docs/bridge.md): the host bridge, for copying files in and
   out of a running 1616/OS and running commands there (`--bridge`).
 - [docs/os-defects.md](docs/os-defects.md) and

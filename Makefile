@@ -15,6 +15,9 @@ MUSFLAGS := -DM68K_EMULATE_010=1 -DM68K_EMULATE_EC020=0 -DM68K_EMULATE_020=0 \
 	-DM68K_INSTRUCTION_HOOK=2 '-DM68K_INSTRUCTION_CALLBACK(pc)=cpu_instr_hook(pc)'
 
 CFLAGS  ?= -O2 -g
+LDFLAGS ?=
+# The version (tools/version.sh): VERSION, or the git tag and commit.
+VERSION := $(shell tools/version.sh)
 CFLAGS  += -Wall -Wextra -std=gnu11 $(SDL_CFLAGS) -I$(MUS) -Isrc
 MUSCFLAGS := -O2 -g -w -I$(MUS) -include src/musashi_hooks.h $(MUSFLAGS)
 
@@ -45,8 +48,23 @@ $(BUILD)/ssdcc_z80.o: CFLAGS += -Ivendor/z80
 $(BUILD)/z80.o: vendor/z80/z80.c vendor/z80/z80.h Makefile | $(BUILD)
 	$(CC) -O2 -g -w -c -o $@ $<
 
-$(BUILD)/emu1616: $(OBJS) $(MUSOBJS) $(PANEL_OBJS) $(BUILD)/z80.o $(BUILD)/romdata.o
-	$(CC) -o $@ $^ $(SDL_LIBS) -lm
+$(BUILD)/emu1616: $(OBJS) $(MUSOBJS) $(PANEL_OBJS) $(BUILD)/z80.o $(BUILD)/romdata.o $(BUILD)/version.o
+	$(CC) $(LDFLAGS) -o $@ $^ $(SDL_LIBS) -lm
+
+# Rewritten only when the version changes, so it relinks only then.
+$(BUILD)/version.c: FORCE | $(BUILD)
+	@printf 'const char emu_version[] = "%s";\n' '$(VERSION)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
+
+$(BUILD)/version.o: $(BUILD)/version.c
+	$(CC) -c -o $@ $<
+
+FORCE:
+.PHONY: all clean test dist FORCE
+
+# The Linux binary bundle in dist/ (tools/mkdist.sh).
+dist:
+	tools/mkdist.sh
 
 # The built-in ROM: 1616/OS V4.7x (builtin-rom/README.md), as C arrays made by
 # tools/bin2c.
@@ -98,4 +116,3 @@ test: all
 		tests/run.sh --rom-h rom/1616_U25H.rom --rom-l rom/1616_U26L.rom; \
 	else echo "skip V4.5a reference run (rom/1616_U25H.rom, rom/1616_U26L.rom not present)"; fi
 
-.PHONY: all clean test

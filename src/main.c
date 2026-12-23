@@ -224,7 +224,8 @@ static void print_trace_tail(void)
 
 static void usage(const char *a0)
 {
-    fprintf(stderr, "usage: %s [options]\nSettings (also config file keys, without the --):\n", a0);
+    fprintf(stderr, "emu1616 %s, Applix 1616 emulator\n"
+                    "usage: %s [options]\nSettings (also config file keys, without the --):\n", emu_version, a0);
     config_usage(stderr);
     fprintf(stderr,
             "Test and debug options (command line only):\n"
@@ -260,6 +261,12 @@ int main(int argc, char **argv)
     int nresets = 0;
     int nshots = 0;
     char err[600], pbuf[4096];
+
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--version")) {
+            printf("emu1616 %s\n", emu_version);
+            return 0;
+        }
 
     /* Settings: defaults, then the config file, then the options, wherever
      * --config is on the line. */

@@ -147,8 +147,8 @@ static bool run_command(struct client *c, char *line)
                  "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\nget [KEY]\nset KEY VALUE\nsave PATH\npanel open|close\nleds\n"
                  "file put HOST GUEST\nfile get GUEST HOST\nfile ls|rm|mkdir GUEST\nrun COMMAND\n");
     } else if (!strcmp(verb, "status")) {
-        int n = snprintf(out, sizeof out, "ok\ntime: %.3f s\nkeys queued: %zu\n", (double)emu_now() / CPU_HZ,
-                         emu_keys_queued());
+        int n = snprintf(out, sizeof out, "ok\nversion: %s\ntime: %.3f s\nkeys queued: %zu\n", emu_version,
+                         (double)emu_now() / CPU_HZ, emu_keys_queued());
         ssdcc_status(out + n, sizeof out - (size_t)n);
         n = strlen(out);
         if (bridge_enabled()) bridge_status(out + n, sizeof out - n);

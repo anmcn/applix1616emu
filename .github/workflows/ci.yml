@@ -1,0 +1,57 @@
+# Build and test on every push and pull request. On a vX.Y.Z tag, also build
+# the Linux binary bundle (tools/mkdist.sh) and attach it to a GitHub release.
+# The build runs in an Ubuntu 22.04 container so the bundle needs only glibc
+# 2.35, whatever the runner image is.
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config libsdl2-dev python3 git ca-certificates
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # tags, for tools/version.sh
+
+      - name: Mark the checkout safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build
+        run: make -j"$(nproc)"
+
+      - name: Test
+        run: timeout 1200 make test
+
+      - name: Bundle
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: tools/mkdist.sh --release
+
+      - name: Release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          awk -v h="## ${GITHUB_REF_NAME#v}" '$0 == h {p = 1; next} /^## / {p = 0} p' CHANGES.md > dist/notes.md
+          test -s dist/notes.md || { echo "CHANGES.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          body_path: dist/notes.md
