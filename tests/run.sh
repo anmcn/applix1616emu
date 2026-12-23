@@ -408,6 +408,24 @@ sys.exit(not ([struct.unpack_from(">I",d,256+12*n)[0] for n in range(3)] == [160
 else
     echo "skip memory board SCSI test (A86, A26 or B176 zip not present)"
 fi
+# 7b. The built-in V4.7x has the memory board SCSI driver in ROM (../os47
+# README.md): with no floppy and no MRD, copy a file /s1 -> /s0 and check it on
+# the host. On V4.7x test 7 also shows that scsidvr.mrd replaces the ROM's /s0:
+# its "sdriver rw ww" setting reaches the copy only through the MRD's driver.
+if [ -z "$ROM_H" ] && [ -f "$A26" ] && [ -f "$B176" ]; then
+    python3 tools/disklib.py mkscsi "$T/rs.img" "$A26" "$B176" >/dev/null || { echo "FAIL ROM scsi: mkscsi"; exit 1; }
+    timeout 200 $EMU --headless --scsi 0="$T/rs.img" --serial-a "file:$T/rs.txt" --seconds 40 --keys-at 15 \
+        --keys 'copy /s1/grep.xrel /s0/g.xrel\ndir /s0 >sa: }sa:\n' >/dev/null 2>&1
+    grep -q "g.xrel" "$T/rs.txt" || { echo "FAIL ROM scsi: no g.xrel in the /s0 listing"; exit 1; }
+    python3 tools/disklib.py get "$T/rs.img@0" /g.xrel "$T/rs0" >/dev/null &&
+        python3 tools/disklib.py get "$T/rs.img@1" /grep.xrel "$T/rs1" >/dev/null &&
+        cmp -s "$T/rs0" "$T/rs1" || { echo "FAIL ROM scsi: copied file differs"; exit 1; }
+    echo "ok   memory board SCSI driver in ROM: /s0 and /s1 without the MRD, copy checked"
+elif [ -n "$ROM_H" ]; then
+    echo "skip ROM SCSI driver test (built-in V4.7x only)"
+else
+    echo "skip ROM SCSI driver test (A26 or B176 zip not present)"
+fi
 
 # 8. Warm reset with hard disks: boot from a two-partition drive on the memory
 # board SCSI (seen by the SSDCC as /h0 and /h1), press reset, then list /h0.
@@ -586,9 +604,11 @@ fi
 #     the states without a window. LED1 follows bit 3 of the multiplexer latch,
 #     active low (written from the monitor); a block command at the command
 #     level lights the card's LED and the drive's; a hard disk copy lights HD.
+#     --ram-exp 1: A01's sign-on program writes a video page hard-coded at
+#     $178000 (test 4), and with more RAM that page is memory the system uses.
 if [ -n "$A01" ]; then
     cp "$A01" "$T/led.raw" && cp "$A01" "$T/led2.raw" && chmod 644 "$T/led.raw" "$T/led2.raw"
-    timeout 100 $EMU --headless --fd0 "$T/led.raw" --scsi 0="parts:$T/led2.raw" --control "$T/led.ctl" \
+    timeout 100 $EMU --headless --ram-exp 1 --fd0 "$T/led.raw" --scsi 0="parts:$T/led2.raw" --control "$T/led.ctl" \
         --seconds 100000 2>/dev/null &
     EPID=$!
     for _ in $(seq 50); do [ -S "$T/led.ctl" ] && break; sleep 0.1; done

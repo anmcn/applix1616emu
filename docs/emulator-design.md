@@ -368,7 +368,10 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
   ready-made `scsi_mrdrivers`. The V4.7a source tree has the driver
   (`ksrc/ssrom/scsidvr.c`, `scsi.c`, `haulio.as`), but its makefile does not
   link them into the ROM and nothing calls `scsi_init()`, so V4.7a needs the
-  MRD too.
+  MRD too. The built-in V4.7x has V1.2 of the driver in ROM (`../os47`
+  README, V4.7x): `/s0` to `/s3` with no MRD (test 7b). A `scsidvr.mrd`
+  loaded from `mrdrivers` replaces them: in test 7 its `sdriver rw ww`
+  reaches the copy, which only the MRD's driver sees.
 - **Address map.** The registers are at `$FFDE00` + 8 x n (n = 0 to 7), on the
   upper data lane. `$FFDF00` (output) and `$FFDF30` (input) are the same data
   registers through the wait state generator: the SCSI PAL holds /DTACK until
@@ -867,7 +870,10 @@ Next: check the SCSI model against an image of a real drive (open item
    it too. Route (b) is built for the memory board: see "Memory board
    SCSI". The user's drive was on the memory board (`/s0`, `/s1`). This is
    inferred from `mon.c`, `scsidvr.c` and the ROM strings; the ROM has not
-   been disassembled.
+   been disassembled. The built-in V4.7x has the driver in ROM, so a drive
+   on the memory board is also a boot device. Booting from `/s0` alone is
+   not tried: the emulator always fits the SSDCC, which reaches the same
+   drive as `/h0`.
 2. **Disk image format.** Resolved for floppies: the collection's `.raw`
    images are flat files of 1 KB logical blocks in block order (block 0 is
    the root block). A memory board drive image is assumed to be 512-byte sectors

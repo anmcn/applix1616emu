@@ -7,6 +7,9 @@ First release.
 - Emulates the Applix 1616 with a 68000 or 68010, its video modes, sound,
   keyboard, serial ports, real-time clock and LEDs, with 1616/OS V4.7x built
   in. Other ROMs, such as the original V4.5a, can be given instead.
+- The built-in V4.7x has the memory board's SCSI disk driver, so disks on that
+  interface work without loading a driver from the boot disk. A driver loaded
+  from the boot disk still takes over from the built-in one.
 - Emulates the SSDCC disk co-processor card: floppy drives, SCSI hard disks,
   its serial ports, and optionally its own Z80 and firmware.
 - Emulates the memory board's SCSI interface and Greyham's hard disk

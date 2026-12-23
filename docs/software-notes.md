@@ -24,10 +24,11 @@ and settings. How the emulator models the hardware is in
 
 ## Memory board SCSI disks (/s0 to /s3)
 
-Disks on the memory board's SCSI port need the `scsidvr` driver, which is
-not in ROM V4.5a: it is loaded from `mrdrivers` on the boot disk. How the
-emulator models the port is in `docs/emulator-design.md`, "Memory board
-SCSI".
+Disks on the memory board's SCSI port need the `scsidvr` driver. The
+built-in V4.7x has it in ROM, so `/s0` appears with no MRD. On V4.5a the
+driver is loaded from `mrdrivers` on the boot disk; on V4.7x an MRD loaded
+that way replaces the ROM's driver. How the emulator models the port is in
+`docs/emulator-design.md`, "Memory board SCSI".
 
 - A ready drive with the driver, utilities and editors: `tools/mksysdisk.sh`
   (`docs/howto/system-disk.md`).
