@@ -3,7 +3,8 @@
 Applix shipped Hi-Tech C (the compiler for 1616/OS) on a distribution disk.
 The preserved disk runs unchanged in the emulator, so a C source file can be
 compiled by the compiler of the time. The usual way to build for the 1616 is
-the host's cross compiler (`os47/BUILD.md`). Use Hi-Tech C to build old
+the host's cross compiler, set up in the `gcc1616` repository beside this one
+(`tools/gcc1616`). Use Hi-Tech C to build old
 sources as they were written, or to see whether a failure of a gcc build comes
 from the compiler: build the same source both ways and compare.
 
