@@ -39,7 +39,7 @@ done
 put() {
     local dest=$1 f; shift
     for f in "$@"; do
-        cp "$f" "$dest/$(basename "$f" | tr A-Z a-z)"
+        cp -p "$f" "$dest/$(basename "$f" | tr A-Z a-z)"
     done
 }
 
@@ -109,9 +109,9 @@ put "$t/doc/hd" "$src"/a077/release_notes/*.doc "$src"/b006/scsi/scsi.doc
 put "$t/doc/comms" "$src"/a095/zmodem/zmodem.doc "$src"/a095/xmodem/xmodem.doc
 put "$t/doc/archive" "$src"/a095/zoo/zoooo.doc "$src"/sw23/lharc/lhx.man \
     "$src"/sw20/fitz/unzip/unzip.doc
-cp "$src"/sw24/ledit/readme "$t/doc/ledit.doc"
-cp "$src"/sw31/gnudiff/README "$t/doc/gnudiff.doc"
-cp "$src"/a074/cs/cs.doc "$t/doc/cs.doc"                  # Cscript V1.1 manual
+cp -p "$src"/sw24/ledit/readme "$t/doc/ledit.doc"
+cp -p "$src"/sw31/gnudiff/README "$t/doc/gnudiff.doc"
+cp -p "$src"/a074/cs/cs.doc "$t/doc/cs.doc"                  # Cscript V1.1 manual
 boot=$src/a001/SYS/BOOTV3
 
 # .exec files load at the address in their directory entry, which get does

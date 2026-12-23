@@ -175,8 +175,23 @@ class Entry:
         return bool(self.statbits & DIRECTORY)
 
     def date_text(self):
-        y, mo, d, h, mi, s = self.date[:6]  # never set: month 0, shown as is
-        return f"{1900 + y:04d}-{mo:02d}-{d:02d} {h:02d}:{mi:02d}:{s:02d}"
+        # Two-digit year, read as 1616/OS V4.7x does (dtformat): 0 to 79 are
+        # 2000 to 2079, 80 to 99 are 1980 to 1999. A date with no valid month
+        # was never set (the clock starts at zero) and shows 1900, as is.
+        y, mo, d, h, mi, s = self.date[:6]
+        year = 2000 + y if 1 <= mo <= 12 and y < 80 else 1900 + y
+        return f"{year:04d}-{mo:02d}-{d:02d} {h:02d}:{mi:02d}:{s:02d}"
+
+    def host_time(self):
+        """The date as a host time (the 1616 keeps local time), or None if it was never set."""
+        y, mo, d, h, mi, s = self.date[:6]
+        if not 1 <= mo <= 12 or not 1 <= d <= 31:
+            return None
+        year = 2000 + y if y < 80 else 1900 + y
+        try:
+            return time.mktime((year, mo, d, h, mi, s, 0, 0, -1))
+        except (OverflowError, ValueError):
+            return None
 
     def attrs(self):
         return "".join(c if self.statbits & b else "-" for c, b in
@@ -539,16 +554,30 @@ def cmd_get(args):
         if os.path.isdir(out):
             out = os.path.join(out, e.name)
         save(out, d.read(e))
+        set_time(out, e)
         print(out)
         return 0
+    dirs = [(out, e)]
     for p, c in d.walk(e):
         dest = os.path.join(out, *p.strip("/").split("/"))
         if c.is_dir:
             os.makedirs(dest, exist_ok=True)
+            dirs.append((dest, c))
         else:
             save(dest, d.read(c))
+            set_time(dest, c)
+    # Directories last, deepest first: writing into one changes its time.
+    for dest, c in sorted(dirs, key=lambda x: -x[0].count(os.sep)):
+        set_time(dest, c)
     print(out + "/")
     return 0
+
+
+def set_time(dest, e):
+    """Give a file taken off a disk the date it has there, where there is one."""
+    t = e.host_time() if hasattr(e, "host_time") else getattr(e, "mtime", None)
+    if t is not None:
+        os.utime(dest, (t, t))
 
 
 def save(dest, data):
@@ -888,12 +917,13 @@ def cmd_mkscsi(args):
     print(out)
     return 0
 
-def build_fs(src, nblocks, volume, mtime=None, boot=None, loads=None):
+def build_fs(src, nblocks, volume, mtime=None, boot=None, loads=None, keep_case=False):
     """A 1616/OS file system holding the tree at host directory src, laid out as
     the OS lays out a floppy: root block, bitmap, boot block (unused), root
     directory, then each directory's blocks followed by its files, every file
     as its block-map blocks and then its data in one contiguous run. File names
-    are upper-cased, as the OS stores them. mtime, if given, replaces every
+    are upper-cased, as the Applix floppies have them, unless keep_case: the OS
+    keeps a name as it is typed, and compares names ignoring case. mtime, if given, replaces every
     file's date (for reproducible images). boot, if given, is the boot
     program: it goes in the boot block, which the root block then names.
     loads maps a path in the tree ("/BIN/VI.EXEC", upper case) to the load
@@ -935,7 +965,7 @@ def build_fs(src, nblocks, volume, mtime=None, boot=None, loads=None):
             if os.path.isdir(p):
                 nd = dir_blocks(p)
                 s = alloc(nd)
-                raw += entry(n.upper(), stamp(p), nd, DIRECTORY, s)
+                raw += entry(n if keep_case else n.upper(), stamp(p), nd, DIRECTORY, s)
                 put_dir(p, s)
             else:
                 with open(p, "rb") as f:
@@ -950,7 +980,7 @@ def build_fs(src, nblocks, volume, mtime=None, boot=None, loads=None):
                     img[bmb * BLK:bmb * BLK + len(table)] = table
                     img[first * BLK:first * BLK + len(data)] = data
                 rel = "/" + os.path.relpath(p, src).replace(os.sep, "/").upper()
-                raw += entry(n.upper(), stamp(p), len(data), 0, bmb, loads.pop(rel, 0))
+                raw += entry(n if keep_case else n.upper(), stamp(p), len(data), 0, bmb, loads.pop(rel, 0))
         img[start * BLK:start * BLK + len(raw)] = raw
 
     def dir_blocks(path):
@@ -966,7 +996,7 @@ def build_fs(src, nblocks, volume, mtime=None, boot=None, loads=None):
         bootblock = nbitmap + 1
         img[bootblock * BLK:bootblock * BLK + len(boot)] = boot
     img[0:18] = struct.pack(">7HI", nblocks, 0x47, 1, rootstart, nroot, 0, bootblock, special)
-    img[18:18 + DIRENT] = entry("/" + volume.upper(), stamp(src), nroot, DIRECTORY, rootstart)
+    img[18:18 + DIRENT] = entry("/" + (volume if keep_case else volume.upper()), stamp(src), nroot, DIRECTORY, rootstart)
     put_dir(src, rootstart)
     if loads:
         raise FsError(f"mkfs: --load names files not in the tree: {', '.join(sorted(loads))}")
@@ -996,7 +1026,7 @@ def cmd_mkfs(args):
             loads["/" + path.strip("/").upper()] = int(addr.lstrip("$"), 16)
         except ValueError:
             raise FsError(f"mkfs: --load {spec}: want PATH=HEXADDR")
-    img, used = build_fs(src, nblocks, volume, boot=boot, loads=loads)
+    img, used = build_fs(src, nblocks, volume, boot=boot, loads=loads, keep_case=args["keepcase"])
     Disk(bytes(img), out)  # reads back as a file system
     with open(out, "wb") as f:
         f.write(img)
@@ -1774,7 +1804,7 @@ USAGE = [
     ]),
     ("Read an image", [
         ("ls", "IMAGE [DIR] [-R]", "list a directory"),
-        ("get", "IMAGE PATH [OUT]", "copy a file or directory tree out"),
+        ("get", "IMAGE PATH [OUT]", "copy a file or directory tree out, keeping the dates"),
         ("check", "IMAGE...", "read every file and report damage"),
         ("fsck", "[-v] IMAGE...", "check the structure (read-only)"),
         ("parts", "DRIVE", "partition table of a SCSI drive image"),
@@ -1789,8 +1819,8 @@ USAGE = [
         ("fsck", "--fix (--backup FILE | --no-backup) IMAGE", "rewrite the bitmap to match the files"),
     ]),
     ("Build an image", [
-        ("mkfs", "OUT DIR [--blocks N] [--name VOL] [--boot FILE] [--load PATH=ADDR]...",
-         "1616/OS file system from a host directory"),
+        ("mkfs", "OUT DIR [--blocks N] [--name VOL] [--boot FILE] [--load PATH=ADDR]... [--keep-case]",
+         "1616/OS file system from a host directory (names in upper case unless --keep-case)"),
         ("mkscsi", "OUT FSIMAGE...", "SCSI drive image, one partition per file system"),
         ("mkminix", "OUT PROTO [--map /PREFIX=DIR]... [--time SECONDS]", "Minix V1 file system from a prototype"),
     ]),
@@ -1846,7 +1876,7 @@ def main(argv):
         print(f"disklib: unknown command {argv[1]}\n\n{usage_text()}", file=sys.stderr)
         return 2
     fn, need = COMMANDS[argv[1]]
-    args = {"pos": [], "lib": None, "prefix": [], "R": False, "v": False, "blocks": None, "name": None, "map": [], "time": None, "boot": None, "load": [], "f": False, "fix": False, "backup": None, "nobackup": False}
+    args = {"pos": [], "lib": None, "prefix": [], "R": False, "v": False, "blocks": None, "name": None, "map": [], "time": None, "boot": None, "load": [], "f": False, "fix": False, "backup": None, "nobackup": False, "keepcase": False}
     it = iter(argv[2:])
     for a in it:
         if a == "--lib":
@@ -1869,6 +1899,8 @@ def main(argv):
             args["fix"] = True
         elif a == "--no-backup":
             args["nobackup"] = True
+        elif a == "--keep-case":
+            args["keepcase"] = True
         elif a == "--backup":
             args["backup"] = next(it, None)
         else:
