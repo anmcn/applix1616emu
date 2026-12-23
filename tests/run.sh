@@ -670,3 +670,27 @@ else
 fi
 kill $EPID 2>/dev/null || true
 wait $EPID 2>/dev/null || true
+
+# 14. Hi-Tech C in the emulator (docs/howto/hitech-c.md): compile and run a
+# program that uses PRINTF, then check that a source with an error gives exit
+# status 1 and no output file. Needs library disk b150; skipped without it.
+B150=$(ls "$SW"/disks/b150-*.raw 2>/dev/null | head -1)
+if [ -n "$B150" ] && command -v python3 >/dev/null; then
+    rm -rf "$T/ht" && mkdir "$T/ht"
+    printf '#include <syscalls.h>\n#include "ht.h"\nmain(argc, argv)\nint argc;\nchar **argv;\n{\n\tPRINTF("hitech %%s %%d\\n", WORD, argc - 1);\n}\n' > "$T/ht/hi.c"
+    printf '#define WORD "ok"\n' > "$T/ht/ht.h"
+    printf 'main()\n{\n\tthis is not C;\n}\n' > "$T/ht/bad.c"
+    APPLIX_DISKS="$SW/disks" timeout 300 tools/hitech.sh -o "$T/ht/hi.xrel" -r "a b" "$T/ht/hi.c" > "$T/ht/log.txt" 2>&1 ||
+        { echo "FAIL Hi-Tech C: hi.c did not compile and run"; cat "$T/ht/log.txt"; exit 1; }
+    grep -q '^hitech ok 2$' "$T/ht/log.txt" ||
+        { echo "FAIL Hi-Tech C: the program did not print 'hitech ok 2'"; cat "$T/ht/log.txt"; exit 1; }
+    [ "$(head -c 2 "$T/ht/hi.xrel" | xxd -p)" = 601a ] ||
+        { echo "FAIL Hi-Tech C: the output has no .xrel header"; exit 1; }
+    if APPLIX_DISKS="$SW/disks" timeout 300 tools/hitech.sh -o "$T/ht/bad.xrel" "$T/ht/bad.c" > "$T/ht/bad.txt" 2>&1; then
+        echo "FAIL Hi-Tech C: a source with an error gave exit status 0"; exit 1
+    fi
+    [ ! -e "$T/ht/bad.xrel" ] || { echo "FAIL Hi-Tech C: a failed compile left an output file"; exit 1; }
+    echo "ok   Hi-Tech C: a program compiled by the original compiler runs; an error gives exit status 1"
+else
+    echo "ok   Hi-Tech C skipped (library disk b150 not present)"
+fi

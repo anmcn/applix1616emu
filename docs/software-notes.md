@@ -242,6 +242,18 @@ disk with ZCPR3's utilities is not in the library. The GPL ZSDOS distribution
 disk's programs stand in for it (`tools/zsdosdisk.sh`): `ZXD`, `COPY`,
 `FILEATTR`, `DATSWEEP` and `ZPATH` run; `TD` and `ZSCONFIG` need ZSDOS.
 
+## Hi-Tech C (b150)
+
+Step-by-step setup: `docs/howto/hitech-c.md`.
+
+Applix's Hi-Tech C distribution disk (K&R C for 1616/OS; the `relcc` driver
+runs `cpp`, `p1`, `cg68k`, `as68k`, `link` and `objtohex`) runs as it is.
+`tools/hitech.sh` boots it in the emulator, compiles files on a second floppy
+and returns the `.xrel`, optionally running the program. The 24 KB RAM disk is
+too small for the temporary files of a 6 KB source, so `/temp` goes to the
+source floppy. a083's `FIND.C` builds with it and does not crash where the
+`find.xrel` from Utilities Disk 1 does.
+
 ## Open items
 
 - The SSEG 2.7 manual (with its screen saver appendix) has not been found.
