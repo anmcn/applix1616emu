@@ -53,6 +53,7 @@ typedef struct emu_config {
     int crt_blur;        /* -1 = sharp in a window, off headless; 0 off, 1 sharp, 2 soft */
     /* host */
     int headless, realtime, audio, panel, leds;
+    int bridge;          /* the host bridge device (bridge.c) */
     char *control, *wav;
 } emu_config;
 

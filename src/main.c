@@ -352,6 +352,7 @@ int main(int argc, char **argv)
     if (cfg->baud >= 0) g_scc_char_cycles = cfg->baud > 0 ? (u32)(CPU_HZ * 10L / cfg->baud) : 100;
     g_mgr_pal = cfg->mgr_pal;
     if (cfg->ssdcc_irq) ssdcc_set_irq_level(cfg->ssdcc_irq);
+    if (cfg->bridge) bridge_enable();
     if (cfg->ssdcc_rom) {
         if (!ssdcc_z80_fit(cfg->ssdcc_rom, cfg->ssdcc_ram == 2 ? 64 : cfg->ssdcc_ram == 1 ? 32 : 8)) return 1;
     }

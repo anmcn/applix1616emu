@@ -76,6 +76,10 @@ static const cfg_setting tab[] = {
      "CRT look: scan lines and beam blur, in the window and screen\n"
      "dumps (default sharp in the window, off when headless;\n"
      "Ctrl+Shift+F12 cycles sharp, soft, off in the window)"},
+    {"bridge", CFG_BOOL, CFG_MACHINE, 0, F(bridge), NULL, 0, 0, "--bridge",
+     "host bridge device at $FFD000 for the guest's bridge agent: the control\n"
+     "socket's \"file\" and \"run\" commands then copy files in and out of a running\n"
+     "1616/OS and run commands there (docs/bridge.md; emulator only)"},
     {"leds", CFG_BOOL, CFG_DISPLAY, 0, F(leds), NULL, 0, 0, "--leds",
      "a band of LEDs above the picture: power, the 1616's LED1, with the\n"
      "SSDCC its LED and the two drives', and a SCSI drive's activity light\n"

@@ -2,16 +2,22 @@
 # Build a 1616/OS hard disk with a working /bin, /sys and /doc from the disk
 # library: docs/howto/system-disk.md describes the contents and how to use it.
 #
-# usage: tools/mksysdisk.sh OUTDIR
+# usage: tools/mksysdisk.sh [--bridge MRD] OUTDIR
 #
 # Writes OUTDIR/tree (the host tree) and OUTDIR/drive.img, a whole SCSI drive
 # for --scsi 0=: partition 0 is the bootable system (/h0, /s0), partition 1
 # an empty work file system (/h1, /s1). mrdrivers is made by the real
 # buildmrd in one headless emulator run. Needs the emulator built (make) and
 # the library in $APPLIX_DISKS (default ../software/disks).
+#
+# --bridge MRD adds the host bridge driver (gcc1616's build/bridge.mrd) to the
+# system's mrdrivers, so a run with --bridge can copy files and run commands
+# through the control socket (docs/bridge.md). Without it the disk is unchanged.
 set -euo pipefail
 
-out=${1:?usage: tools/mksysdisk.sh OUTDIR}
+bridge=
+if [ "${1:-}" = --bridge ]; then bridge=$(realpath "${2:?--bridge needs the driver file}"); shift 2; fi
+out=${1:?usage: tools/mksysdisk.sh [--bridge MRD] OUTDIR}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 export APPLIX_DISKS=${APPLIX_DISKS:-$repo/../software/disks}
 disklib="python3 $repo/tools/disklib.py"
@@ -137,4 +143,5 @@ $disklib mkfs "$out/h1.img" "$out/empty" --blocks $WORK_BLOCKS --name work
 rmdir "$out/empty"
 $disklib mkscsi "$out/drive.img" "$out/h0.img" "$out/h1.img"
 # The partitions are drive.img@0 and drive.img@1 from here on.
+[ -z "$bridge" ] || $disklib mrd add "$out/drive.img@0" "$bridge" > /dev/null
 rm "$out/h0.img" "$out/h1.img"

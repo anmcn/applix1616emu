@@ -65,6 +65,20 @@ int via_key_queued(void);
 bool via_mode640(void);
 u8 via_pra_out(void);
 
+/* ---- bridge.c: the host bridge device at $FFD000 (docs/bridge.md) ---- */
+enum { BR_PUT = 1, BR_GET, BR_LS, BR_RM, BR_MKDIR, BR_RUN };
+void bridge_enable(void);
+bool bridge_enabled(void);
+bool bridge_agent_seen(void);
+bool bridge_at(u32 addr);
+bool bridge_read(u32 addr, u8 *v);
+bool bridge_write(u32 addr, u8 v);
+const char *bridge_submit(int kind, int owner, const char *path, const char *arg, const char *hostfile);
+bool bridge_busy(int owner);
+void bridge_forget(int owner);
+void bridge_status(char *out, size_t n);
+void control_complete(int owner, const char *head, const char *body, size_t len); /* reply to a waiting client */
+
 /* ---- scc8530.c ---- */
 void scc_reset(void);
 u8 scc_read(int chan, int data);

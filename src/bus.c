@@ -300,6 +300,10 @@ static inline u8 read_byte(u32 a)
         return v;
     }
     case 15:
+        if (bridge_at(a)) {
+            u8 v;
+            if (bridge_read(a, &v)) return v;
+        }
         if (a >= SSDCC_LO && ssdcc_present()) return ssdcc_read(a);
         if (ncr_at(a)) {
             u8 v;
@@ -323,6 +327,7 @@ static inline void write_byte(u32 a, u8 v)
     case 6:
     case 7: io_write8(a, v); return;
     case 15:
+        if (bridge_write(a, v)) return;
         if (a >= SSDCC_LO && ssdcc_present()) { ssdcc_write(a, v); return; }
         if (ncr_at(a) && ncr_write(a, v)) return;
         break;
@@ -348,7 +353,7 @@ unsigned int m68k_read_memory_16(unsigned int a)
     u8 *p;
     if (!overlay && (p = ram_at(a)) != NULL) return (p[0] << 8) | p[1];
     if (overlay || (a >> 20) == 5) return (rom[a & (ROM_SIZE - 1)] << 8) | rom_byte(a + 1);
-    if ((a >> 20) == 6 || (a >> 20) == 7 || (a >= SSDCC_LO && ssdcc_present()) || ncr_at(a)) {
+    if ((a >> 20) == 6 || (a >> 20) == 7 || (a >= SSDCC_LO && ssdcc_present()) || ncr_at(a) || bridge_at(a)) {
         u8 hi = read_byte(a), lo = read_byte(a + 1);
         return (hi << 8) | lo;
     }
@@ -376,7 +381,7 @@ void m68k_write_memory_16(unsigned int a, unsigned int v)
     case 6:
     case 7: write_byte(a, (u8)(v >> 8)); write_byte(a + 1, (u8)v); return;
     case 15:
-        if ((a >= SSDCC_LO && ssdcc_present()) || ncr_at(a)) { write_byte(a, (u8)(v >> 8)); write_byte(a + 1, (u8)v); return; }
+        if ((a >= SSDCC_LO && ssdcc_present()) || ncr_at(a) || bridge_at(a)) { write_byte(a, (u8)(v >> 8)); write_byte(a + 1, (u8)v); return; }
         break;
     }
     berr_unmapped(a, 1);

@@ -79,6 +79,7 @@ Peripheral details:
 | `bus.c` | Address decode, RAM, ROM, overlay, bus errors | Single table-driven decode; Musashi callbacks call into it |
 | `cpu` (Musashi) | 68000 | Cycle-counted `m68k_execute()` slices |
 | `via6522.c` | 6522 VIA | Timers 1 and 2 on the E clock (CPU clock / 10), shift register (keyboard), port A control bits, CA2 = vsync, CB1/CB2 = keyboard |
+| `bridge.c` | Host bridge (`--bridge`, emulator only) | A device at `$FFD000` that the guest's bridge driver polls; the control socket's `file` and `run` commands go through it (`docs/bridge.md`) |
 | `scc8530.c` | Z8530 | Both channels; channel to host via pty, TCP, stdio, a file or a host serial port, whose line settings and modem lines follow the SCC (see "Host serial ports"). Interrupt vector simulated by the OS, so no vector register is needed |
 | `crtc6845.c` | 6845 | Registers 0 to 13; line length from R0 and frame length from R4, R5 and R9, so the vsync interrupt follows reprogrammed timing (about 50 Hz for the OS, 47 Hz for MGR's 960 x 512) |
 | `video.c` | Frame buffer to window | 320 and 640 modes and MGR's 1-bit mode, geometry and start address from the CRTC; border colour; page base from the video latch. See "Video modes and CRTC" |

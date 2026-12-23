@@ -828,3 +828,24 @@ if [ -n "$B150" ] && [ -x tools/hitech.sh ]; then
 else
     echo "ok   disk library: put, mkdir and rm (run on the 1616 skipped: b150 or hitech.sh not present)"
 fi
+
+# 17. The host bridge (docs/bridge.md): the bridge driver from ../gcc1616 goes into a
+# floppy's mrdrivers (once: a second add changes nothing), and with --bridge the
+# control socket's file and run commands work on the running 1616/OS. Needs the
+# gcc1616 repository and its cross compiler, and a library disk with an mrdrivers.
+B003=$(ls "$SW"/disks/b003-*.raw 2>/dev/null | head -1)
+if [ -x ../gcc1616/tools/gcc1616 ] && [ -n "$B003" ] &&
+        ../gcc1616/tools/gcc1616 --mrd -w -o "$T/bridge.mrd" ../gcc1616/mrd/bridge.c ../gcc1616/mrd/bridge_asm.s >/dev/null 2>&1; then
+    rm -rf "$T/bf" && mkdir "$T/bf"
+    python3 tools/disklib.py get "$B003" /mrdrivers "$T/bf/mrdrivers" >/dev/null
+    python3 tools/disklib.py mkfs "$T/bridge.img" "$T/bf" --name bridge >/dev/null
+    EMU=$EMU timeout 300 tests/bridge_ops.sh "$T/bridge.img" "$T/bridge.mrd" || exit 1
+    # Without --bridge the driver must stay quiet: no device, no agent, and the disk still boots.
+    cp "$T/bridge.img" "$T/bridge2.img" && python3 tools/disklib.py mrd add "$T/bridge2.img" "$T/bridge.mrd" >/dev/null
+    timeout 60 $EMU --headless --fd0 "$T/bridge2.img" --seconds 30 --keys-at 20 --keys 'echo booted >sa:\n' \
+        --serial-a "file:$T/bridge2.txt" >/dev/null 2>&1
+    grep -q booted "$T/bridge2.txt" || { echo "FAIL bridge: with --bridge off the disk with the driver does not boot to a prompt"; exit 1; }
+    echo "ok   bridge: the driver does nothing without --bridge"
+else
+    echo "ok   bridge skipped (needs ../gcc1616 with its cross compiler, and library disk b003)"
+fi

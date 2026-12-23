@@ -95,6 +95,8 @@ Keys in the window:
 - [docs/ssdcc-hard-disk.md](docs/ssdcc-hard-disk.md) and
   [docs/ssdcc-emulation.md](docs/ssdcc-emulation.md): the SSDCC card and the
   plan for emulating it fully.
+- [docs/bridge.md](docs/bridge.md): the host bridge, for copying files in and
+  out of a running 1616/OS and running commands there (`--bridge`).
 - [docs/os-defects.md](docs/os-defects.md) and
   [docs/68010-scheduler-frame.md](docs/68010-scheduler-frame.md): defects found
   in 1616/OS V4.5a, and the emulator's workaround for its scheduler on a 68010.

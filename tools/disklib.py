@@ -42,6 +42,16 @@ fsck
     file's block map block counts as owned (the OS keeps one for every file,
     as fscheck does).
 
+mrd list|add|remove
+    The memory resident drivers in /mrdrivers (a 124-byte header, then each
+    driver as a relocatable image; the OS loads it at a level 0 reset).
+      - list shows the RAM disk size and each driver's sizes.
+      - add appends a driver built with gcc1616 --mrd (it carries a signature),
+        unless the same or a newer version is there already, and keeps the
+        original as /mrdrivers.orig the first time. Safe to repeat.
+      - remove IMAGE NAME takes a driver added this way out again.
+    Stop the emulator first, as for put.
+
 put, mkdir, rm
     Change the file system in the image in place: put copies host files (or whole
     directories) in, mkdir makes directories, rm removes files (-r: directories
@@ -1309,6 +1319,119 @@ def cmd_rm(args):
     return finish(w, spec, f"removed {w.stats['removed']} entries")
 
 
+# ---- memory resident drivers: mrd list, add, remove ----
+#
+# /mrdrivers is a 124-byte header (include/reloc.h struct mrdriver: 32-bit
+# magic1 = 0x601A, version, RAM disk size in KB, memusage, ndrivers, magic2, ...)
+# followed by ndrivers relocatable images, each with its own 28-byte header, text,
+# data, symbols and relocation table. memusage is what the drivers take in memory:
+# the sum of 28 + text + data + bss over the drivers. (ssrom/mon.c reads it.)
+
+MRD_HEADER = 124
+REL_HEADER = 28
+MRD_SIGNATURE = b"1616BRIDGE-MRD\0"  # at the start of the bridge driver's text (gcc1616 lib/crt0_mrd.s)
+
+
+class MrdDriver:
+    def __init__(self, raw):
+        self.raw = raw
+        magic, self.text, self.data, self.bss, self.syms = struct.unpack(">H4I", raw[:18])
+        if magic != 0x601A:
+            raise FsError("not a relocatable driver (bad magic)")
+        code = raw[REL_HEADER:REL_HEADER + min(self.text, 64)]
+        i = code.find(MRD_SIGNATURE)
+        self.name = "bridge" if i >= 0 else None
+        self.version = code[i + len(MRD_SIGNATURE)] if i >= 0 and i + len(MRD_SIGNATURE) < len(code) else 0
+
+    @property
+    def memory(self):
+        return REL_HEADER + self.text + self.data + self.bss
+
+
+def split_drivers(data):
+    """(header bytes, [MrdDriver]) of an mrdrivers file."""
+    if len(data) < MRD_HEADER:
+        raise FsError("mrdrivers is too short")
+    magic, vers, rdsize, memusage, ndrivers, magic2 = struct.unpack(">6I", data[:24])
+    if magic != 0x601A or magic2 != 0xD80AB7F1:
+        raise FsError("mrdrivers: bad magic numbers")
+    out, pos = [], MRD_HEADER
+    for i in range(ndrivers):
+        if pos + REL_HEADER > len(data):
+            raise FsError(f"mrdrivers: driver {i} runs past the end of the file")
+        text, dat, bss, syms = struct.unpack(">4I", data[pos + 2:pos + 18])
+        body = pos + REL_HEADER + text + dat + syms
+        if body + 4 > len(data):
+            raise FsError(f"mrdrivers: driver {i} runs past the end of the file")
+        end = body + 4
+        if struct.unpack(">I", data[body:body + 4])[0]:
+            while data[end] != 0:  # the relocation table: bytes up to a 0
+                end += 1
+            end += 1
+        out.append(MrdDriver(data[pos:end]))
+        pos = end
+    if pos != len(data):
+        raise FsError(f"mrdrivers: {len(data) - pos} bytes after the last driver")
+    if memusage != sum(d.memory for d in out):
+        raise FsError("mrdrivers: memusage does not match the drivers")
+    return bytearray(data[:MRD_HEADER]), out
+
+
+def join_drivers(header, drivers):
+    header = bytearray(header)
+    struct.pack_into(">II", header, 12, sum(d.memory for d in drivers), len(drivers))
+    return bytes(header) + b"".join(d.raw for d in drivers)
+
+
+def cmd_mrd(args):
+    sub, spec = args["pos"][0], args["pos"][1] if len(args["pos"]) > 1 else None
+    if sub not in ("list", "add", "remove") or not spec:
+        raise FsError(command_usage("mrd"))
+    label, data = resolve(spec, args)
+    d = Disk(data, label)
+    try:
+        e = d.lookup("/mrdrivers")
+    except FsError:
+        raise FsError(f"{spec}: no /mrdrivers file (the OS has no drivers loaded from this disk)")
+    header, drivers = split_drivers(d.read(e))
+    if sub == "list":
+        rd, stack = struct.unpack(">II", header[8:12] + header[24:28])
+        print(f"{spec}: /mrdrivers, RAM disk {rd} KB, {len(drivers)} drivers, {sum(x.memory for x in drivers)} bytes of memory")
+        for i, x in enumerate(drivers):
+            print(f"  {i}: text {x.text}, data {x.data}, bss {x.bss}" +
+                  (f"  {x.name} v{x.version}" if x.name else ""))
+        return 0
+    if len(args["pos"]) < 3:
+        raise FsError(command_usage("mrd"))
+    if sub == "remove":
+        keep = [x for x in drivers if x.name != args["pos"][2]]
+        if len(keep) == len(drivers):
+            print(f"{spec}: no driver called {args['pos'][2]} (only the bridge driver has a name here)")
+            return 0
+        new = keep
+        what = f"removed {args['pos'][2]}"
+    else:  # add
+        try:
+            with open(args["pos"][2], "rb") as f:
+                add = MrdDriver(f.read())
+        except OSError as err:
+            raise FsError(f"{args['pos'][2]}: {err}")
+        if not add.name:
+            raise FsError(f"{args['pos'][2]}: not a driver this tool can recognise again (no signature)")
+        same = [x for x in drivers if x.name == add.name]
+        if same and same[0].version >= add.version:
+            print(f"{spec}: {add.name} v{same[0].version} is already in /mrdrivers; nothing changed")
+            return 0
+        new = [x for x in drivers if x.name != add.name] + [add]
+        what = f"{'updated' if same else 'added'} {add.name} v{add.version}"
+    w = writer_for(spec, args)
+    root = w.open_dir("")
+    if not w.find(root, "mrdrivers.orig"):
+        w.put_file(root, "mrdrivers.orig", d.read(e), time.time())  # the original, kept once
+    w.put_file(root, "mrdrivers", join_drivers(header, new), time.time(), force=True)
+    return finish(w, spec, f"{what} ({len(new)} drivers; the OS loads it at the next level 0 reset)")
+
+
 # ---- Minix V1 file system (Applix Minix: b066 to b069, docs/howto/minix.md) ----
 #
 # Block 0 boot (unused), 1 super block, then the inode map, the zone map, the
@@ -1661,6 +1784,8 @@ USAGE = [
          "copy host files or directories into the image; DEST is a directory, or a new name"),
         ("mkdir", "IMAGE PATH...", "make directories"),
         ("rm", "IMAGE PATH... [-r]", "remove files, or directories with -r"),
+        ("mrd", "list|add|remove IMAGE [FILE|NAME]",
+         "list the drivers in /mrdrivers; add a driver (once), or remove it"),
         ("fsck", "--fix (--backup FILE | --no-backup) IMAGE", "rewrite the bitmap to match the files"),
     ]),
     ("Build an image", [
@@ -1694,7 +1819,7 @@ def command_usage(cmd):
 
 COMMANDS = {"import": (cmd_import, 1), "list": (cmd_list, 0), "path": (cmd_path, 1), "work": (cmd_work, 1),
             "ls": (cmd_ls, 1), "find": (cmd_find, 1), "get": (cmd_get, 2), "check": (cmd_check, 1),
-            "fsck": (cmd_fsck, 1), "put": (cmd_put, 3), "mkdir": (cmd_mkdir, 2), "rm": (cmd_rm, 2),
+            "fsck": (cmd_fsck, 1), "put": (cmd_put, 3), "mkdir": (cmd_mkdir, 2), "rm": (cmd_rm, 2), "mrd": (cmd_mrd, 2),
             "parts": (cmd_parts, 1), "mkscsi": (cmd_mkscsi, 2), "mkfs": (cmd_mkfs, 2), "mkminix": (cmd_mkminix, 2)}
 
 

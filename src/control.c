@@ -49,6 +49,7 @@ static struct client {
     int fd; /* -1 = free */
     char buf[LINEMAX];
     size_t len;
+    bool waiting; /* a bridge request is running for this client; the reply comes later */
 } clients[MAXCLIENTS] = {[0 ... MAXCLIENTS - 1] = {.fd = -1}};
 
 bool control_open(const char *path)
@@ -106,6 +107,30 @@ static void reply(struct client *c, const char *text)
     close(c->fd);
     c->fd = -1;
     c->len = 0;
+    c->waiting = false;
+}
+
+/* The bridge has finished a request: send the client head and body and close. The
+ * socket is made blocking for this, since output (run, ls) can be larger than its buffer. */
+void control_complete(int owner, const char *head, const char *body, size_t len)
+{
+    if (owner < 0 || owner >= MAXCLIENTS || clients[owner].fd < 0) return;
+    struct client *c = &clients[owner];
+    fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) & ~O_NONBLOCK);
+    for (int part = 0; part < 2; part++) {
+        const char *p = part ? body : head;
+        size_t n = part ? len : strlen(head);
+        while (p && n) {
+            ssize_t w = write(c->fd, p, n);
+            if (w <= 0) break;
+            p += w;
+            n -= (size_t)w;
+        }
+    }
+    close(c->fd);
+    c->fd = -1;
+    c->len = 0;
+    c->waiting = false;
 }
 
 /* Returns false if the command must wait (card busy). */
@@ -119,11 +144,14 @@ static bool run_command(struct client *c, char *line)
 
     if (!verb || !strcmp(verb, "help")) {
         reply(c, "ok\nstatus\ninsert fd0|fd1 PATH\neject fd0|fd1\nreset [cold]\ntype TEXT\n"
-                 "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\nget [KEY]\nset KEY VALUE\nsave PATH\npanel open|close\nleds\n");
+                 "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\nget [KEY]\nset KEY VALUE\nsave PATH\npanel open|close\nleds\n"
+                 "file put HOST GUEST\nfile get GUEST HOST\nfile ls|rm|mkdir GUEST\nrun COMMAND\n");
     } else if (!strcmp(verb, "status")) {
         int n = snprintf(out, sizeof out, "ok\ntime: %.3f s\nkeys queued: %zu\n", (double)emu_now() / CPU_HZ,
                          emu_keys_queued());
         ssdcc_status(out + n, sizeof out - (size_t)n);
+        n = strlen(out);
+        if (bridge_enabled()) bridge_status(out + n, sizeof out - n);
         reply(c, out);
     } else if (!strcmp(verb, "insert") || !strcmp(verb, "eject")) {
         bool ins = verb[0] == 'i';
@@ -135,6 +163,40 @@ static bool run_command(struct client *c, char *line)
         if (r == LIVE_WAIT) return false;
         snprintf(out, sizeof out, r == LIVE_DONE ? "ok\n%s\n" : "error: %s\n", msg);
         reply(c, out);
+    } else if (!strcmp(verb, "file") || !strcmp(verb, "run")) {
+        /* Requests for the guest's bridge agent: the reply comes when it has done the work. */
+        int kind = 0;
+        char *a1 = NULL, *a2 = NULL;
+        char guest[256] = "", cmd[LINEMAX] = "";
+        const char *host = "", *err;
+        if (!strcmp(verb, "run")) {
+            const char *p = c->buf + 3;
+            while (*p == ' ' || *p == '\t') p++;
+            size_t n = strcspn(p, "\r\n");
+            if (!n) { reply(c, "error: run needs a command\n"); return true; }
+            memcpy(cmd, p, n);
+            cmd[n] = 0;
+            kind = BR_RUN;
+        } else {
+            a1 = rest ? strtok(rest, " \t") : NULL;
+            a2 = a1 ? strtok(NULL, " \t") : NULL;
+            bool two = unit && (!strcmp(unit, "put") || !strcmp(unit, "get"));
+            kind = !unit ? 0 : !strcmp(unit, "put") ? BR_PUT : !strcmp(unit, "get") ? BR_GET : !strcmp(unit, "ls") ? BR_LS
+                 : !strcmp(unit, "rm") ? BR_RM : !strcmp(unit, "mkdir") ? BR_MKDIR : 0;
+            if (!kind || !a1 || (two && !a2)) {
+                reply(c, "error: file put HOST GUEST | get GUEST HOST | ls|rm|mkdir GUEST\n");
+                return true;
+            }
+            host = kind == BR_PUT ? a1 : kind == BR_GET ? a2 : "";
+            snprintf(guest, sizeof guest, "%s", kind == BR_PUT ? a2 : a1);
+        }
+        err = bridge_submit(kind, (int)(c - clients), guest, cmd, host);
+        if (err) {
+            snprintf(out, sizeof out, "error: %s\n", err);
+            reply(c, out);
+        } else {
+            c->waiting = true;
+        }
     } else if (!strcmp(verb, "type")) {
         /* Everything after "type " is the text, spaces included. */
         const char *text = c->buf + 5;
@@ -249,6 +311,16 @@ void control_poll(void)
     for (int i = 0; i < MAXCLIENTS; i++) {
         struct client *c = &clients[i];
         if (c->fd < 0) continue;
+        if (c->waiting) { /* only watch for the client going away */
+            char b;
+            if (recv(c->fd, &b, 1, MSG_PEEK | MSG_DONTWAIT) == 0) {
+                bridge_forget(i);
+                close(c->fd);
+                c->fd = -1;
+                c->waiting = false;
+            }
+            continue;
+        }
         char *nl = memchr(c->buf, '\n', c->len);
         if (!nl) {
             ssize_t r = read(c->fd, c->buf + c->len, sizeof c->buf - 1 - c->len);
