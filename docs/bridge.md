@@ -8,8 +8,9 @@ It has three parts:
 
 - A device in the emulator at `$FFD000` (`src/bridge.c`), present only with
   `--bridge`.
-- A memory resident driver in the guest, `bridge.mrd`, built in the `gcc1616`
-  repository beside this one (`mrd/bridge.c`). It goes into a disk's
+- A memory resident driver in the guest, `bridge.mrd`, built in the
+  [applix1616gcc](https://github.com/anmcn/applix1616gcc) repository, checked
+  out beside this one as `gcc1616` (`mrd/bridge.c`). It goes into a disk's
   `/mrdrivers` once, with `disklib.py mrd add`.
 - Control socket commands `file` and `run` (`tools/emu1616ctl`).
 
