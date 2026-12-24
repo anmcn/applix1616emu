@@ -126,8 +126,10 @@ and push the tag (`git tag v1.0.0 && git push origin v1.0.0`). The workflow in
     ./build/emu1616 --fd0 disk.img --scsi 0=parts:hdd.img   # one volume: /h0
     ./build/emu1616 --scsi 0=drive.img    # whole drive: /h0 and /s0
 
-`--smartwatch` fits the Dallas SmartWatch clock many 1616s had, set to the
-host's time, so boot disks that run `swget` start with the right date.
+A Dallas SmartWatch clock, which many 1616s had, is fitted by default, set to
+the host's time: the built-in V4.7x reads it at every reset, and boot disks
+that run `swget` read it too, so the 1616 starts with the right date.
+`--no-smartwatch` leaves it out.
 
 `./build/emu1616 --help` lists every option. Settings can also come from a
 file of `key = value` lines (`--config FILE`, or `--config NAME` for a profile

@@ -472,9 +472,12 @@ Many owners fitted a Dallas DS1216E SmartWatch/ROM, a clock chip with its
 own battery in a socket under the low ROM (U26L). Jeremy Fitzhardinge's
 programs on disk a070 use it: `swget` reads it into the system clock and
 `swset` writes the system clock to it, and boot disks run `swget` from
-their start-up files. `--smartwatch` fits one, set to the host's local
-time; `--smartwatch-time "YYYY-MM-DD HH:MM:SS"` starts it at a given time
-instead, for tests (`src/smartwatch.c`).
+their start-up files; the built-in V4.7x reads it at every reset (os47
+`ssrom/datetime.c`, `sw_init`). One is fitted by default, set to the host's
+local time; `--no-smartwatch` leaves it out, and `--smartwatch-time
+"YYYY-MM-DD HH:MM:SS"` starts it at a given time instead, for tests
+(`src/smartwatch.c`). The test suite runs without it, so that screens do not
+depend on the host's clock, except in the SmartWatch tests.
 
 - The chip sees the ROM's address lines, not the CPU's: CPU A1 is its A0,
   the data bit being written, and CPU A3 is its A2, low for a write and

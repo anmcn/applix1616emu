@@ -196,8 +196,8 @@ SCSI driver.
 - `option 7` (the default stack for `.exec` files, which the user's disk
   sets to `$10000`) is left at the OS default; `vi` runs without it. Larger
   files in `vi` may need it.
-- The clock: `swget` needs a SmartWatch (`--smartwatch`), so `autoexec` does
-  not run it.
+- The clock: `autoexec` does not run `swget`. The built-in V4.7x reads the
+  SmartWatch (fitted by default) at every reset, so it is not needed.
 - Programs only started, not worked through: `sstools`, `ledit`, `wprint`,
   `rz`, `sz`, `xmodem`, `lhx`, `unzip` and most of the a077 SCSI commands.
 - There is no 1616/OS `sort`. Minix's (b069) is a Minix binary.

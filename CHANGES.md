@@ -5,6 +5,11 @@
 - The built-in V4.7x is rebuilt with a compiler that keeps to the 68000's
   alignment rules. The earlier build could stop with an address error in the
   ROM screen editor's prompts, such as "Filename?".
+- The built-in V4.7x reads a Dallas SmartWatch clock at every reset, so the
+  date is right without running `swget` from the start-up files. A 1616
+  without one keeps its clock as before. Not yet tried on a real machine.
+- A SmartWatch is now fitted by default, set to the host's time;
+  `--no-smartwatch` leaves it out (`--smartwatch` is no longer needed).
 
 ## 1.0.0
 

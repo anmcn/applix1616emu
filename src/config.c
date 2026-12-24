@@ -31,11 +31,12 @@ static const cfg_setting tab[] = {
      "no memory board (needs --ram-exp 0): the SCSI drives are reached\n"
      "through the SSDCC only; by default the board is fitted when it\n"
      "has RAM or there is a SCSI drive"},
-    {"smartwatch", CFG_BOOL, CFG_MACHINE, 0, F(smartwatch), NULL, 0, 0, "--smartwatch",
-     "fit a Dallas SmartWatch clock under the low ROM, set to the host's\n"
-     "local time (disk a070: swget reads it, swset sets it)"},
+    {"smartwatch", CFG_BOOL, CFG_MACHINE, 0, F(smartwatch), NULL, 0, 0, "--no-smartwatch",
+     "no Dallas SmartWatch clock under the low ROM; by default one is\n"
+     "fitted, set to the host's local time (V4.7x reads it at reset;\n"
+     "disk a070: swget reads it, swset sets it)"},
     {"smartwatch-time", CFG_STR, CFG_MACHINE, 0, F(smartwatch_time), NULL, 0, 0,
-     "--smartwatch-time \"Y-M-D H:M:S\"", "the same, starting at the given time (1980 to 2079)"},
+     "--smartwatch-time \"Y-M-D H:M:S\"", "start the SmartWatch at this time, not the host's (1980 to\n2079)"},
     {"fd0", CFG_PATH, CFG_MEDIA, CFG_LIVE, F(disk[0]), "empty", 0, 0, "--fd0 IMG --fd1 IMG",
      "floppy images for the SSDCC card (/f0, /f1; 1 KB blocks); a name\n"
      "ending .ds80 is a ZRDOS CP/M disk, for the Z80 level (--ssdcc-rom)"},
@@ -122,7 +123,7 @@ void config_defaults(emu_config *c)
 {
     *c = (emu_config){
         .mhz = -1, .ram_exp = 4, .enterproc_fix = -1, .memory_board = -1, .dip = 0xB0, .mgr_pal = 1, .ssdcc_ram = 2,
-        .baud = -1, .crt_blur = -1, .audio = 1, .panel = 1,
+        .baud = -1, .crt_blur = -1, .audio = 1, .panel = 1, .smartwatch = 1,
     };
     c->serial[0] = sdup("null");
     c->serial[1] = sdup("null");

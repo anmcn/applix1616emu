@@ -28,19 +28,21 @@ REFERENCE=0
     REFERENCE=1
 [ "$UPDATE" = 0 ] || [ "$REFERENCE" = 1 ] ||
     { echo "tests/run.sh: --update records the reference V4.5a ROM's screens only" >&2; exit 2; }
-EMU=build/emu1616
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+# The emulator, through a wrapper so that tests which take it as one program
+# (the mouse test) get the same options: the ROM, and no SmartWatch, which is
+# fitted by default with the host's time and would make the screens differ
+# from run to run. The SmartWatch tests fit one with --smartwatch-time.
 if [ -n "$ROM_H" ]; then
-    # A wrapper, so that tests which take the emulator as one program (the
-    # mouse test) use the same ROM.
-    printf '#!/bin/sh\nexec "%s" --rom-h "%s" --rom-l "%s" "$@"\n' "$(pwd)/build/emu1616" "$ROM_H" "$ROM_L" > "$T/emu"
-    chmod +x "$T/emu"
-    EMU=$T/emu
+    printf '#!/bin/sh\nexec "%s" --rom-h "%s" --rom-l "%s" --no-smartwatch "$@"\n' "$(pwd)/build/emu1616" "$ROM_H" "$ROM_L" > "$T/emu"
     echo "ROM: $ROM_H, $ROM_L$([ "$REFERENCE" = 1 ] && echo " (reference V4.5a)")"
 else
+    printf '#!/bin/sh\nexec "%s" --no-smartwatch "$@"\n' "$(pwd)/build/emu1616" > "$T/emu"
     echo "ROM: built-in V4.7x"
 fi
+chmod +x "$T/emu"
+EMU=$T/emu
 # Check a screen dump: on the reference ROM the whole screen against
 # tests/NAME.sha256, and on any ROM the rows from FROM_ROW down against
 # tests/NAME.below.sha256 (both recorded with the reference).
@@ -223,6 +225,21 @@ if [ -f "$ZIP" ] && command -v unzip >/dev/null; then
     fi
 else
     echo "skip SSDCC floppy tests ($ZIP not present)"
+fi
+
+# V4.7x reads the SmartWatch at reset, with no disk and no swget; without one
+# the clock stays unset. V4.5a does not read it.
+if [ "$REFERENCE" = 0 ]; then
+    for sw in on off; do
+        o=; [ $sw = on ] && o=1
+        : > "$T/swclock.txt"
+        timeout 100 $EMU --headless ${o:+--smartwatch-time "2024-12-25 10:20:30"} --seconds 25 --keys-at 15 \
+            --keys 'date >sa:\n' --serial-a "file:$T/swclock.txt" >/dev/null 2>&1
+        got=$(tr -d '\r' < "$T/swclock.txt")
+        want="10:20:44 25 Dec 2024"; [ $sw = off ] && want="00:00:14 00 ??? 1900"
+        [ "$got" = "$want" ] || { echo "FAIL SmartWatch at reset ($sw): date shows '$got', expected '$want'"; exit 1; }
+    done
+    echo "ok   V4.7x reads the SmartWatch at reset; without one the clock stays unset"
 fi
 
 # 5. Control socket (tools/emu1616ctl): insert, swap and eject a floppy on a
