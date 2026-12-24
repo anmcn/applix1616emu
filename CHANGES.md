@@ -1,5 +1,11 @@
 # Changes
 
+## 1.0.1
+
+- The built-in V4.7x is rebuilt with a compiler that keeps to the 68000's
+  alignment rules. The earlier build could stop with an address error in the
+  ROM screen editor's prompts, such as "Filename?".
+
 ## 1.0.0
 
 First release.
