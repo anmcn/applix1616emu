@@ -62,6 +62,15 @@ ROM.
   gives an empty file no block map block, so it reports that block as in no
   file and `-y` frees it. Use V1.5a, which is in the starter disk's `/bin`
   (source and details in the disk repository's `src/fscheck`).
+- **MacPic (MacPaint viewer)**: the 1988 V2.x `MACPIC.EXEC` (b019, b161,
+  b190) and V4.1 (sw19 `/newmacpic`) draw at a fixed address (`$78000`,
+  `$10000`), so with a memory board the screen stays black; run them with
+  `--ram-exp 0`. V4.3 (b041 `/andrewm/macpic43`) tests the RAM disk size
+  (`rdsize`) where it means `vramspace`, so it uses video pages 14 and 15
+  without owning page 14 and writes over the 32 KB below the screen; its
+  assembler routines also leave registers damaged. It shows pictures in
+  the emulator anyway. Use V4.4, in the starter disk's `/bin` (source and
+  details in the disk repository's `src/macpic`).
 
 ## Drivers
 
@@ -91,5 +100,7 @@ ROM.
 
 - a093 and a108 hold later builds of the ZRDOS loader; whether they boot
   where a052 crashes is not tried.
+- MacPic V4.3 was reported not to work at all on a real machine; the
+  emulator does not show that, and what else was different is not known.
 - The other programs on the disks have not been checked systematically;
   entries come from what was tried.
