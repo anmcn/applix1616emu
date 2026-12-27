@@ -938,3 +938,31 @@ timeout 120 $EMU --headless --seconds 40 --keys-at 12 --serial-a "file:$T/ed.txt
 [ "$(tr -d '\r' < "$T/ed.txt" | head -1)" = Xone ] || { echo "FAIL editor: ^Q1 did not go back to marker 1"; exit 1; }
 tr -d '\r' < "$T/ed.txt" | grep -qx "one three" || { echo "FAIL editor: ^T did not delete the word"; exit 1; }
 echo "ok   editor: ^K1 and ^Q1 marker, ^T word delete"
+
+# 19. Screen dumps as PNG: a name ending in .png gives a PNG with the same
+# pixels as the PPM taken at the same moment (decoded with Python's zlib: one
+# IHDR, IDAT and IEND, 8-bit RGB, filter 0 on every row). With the CRT look on
+# too, which writes the 1280 x 960 picture.
+for blur in off soft; do
+    timeout 60 $EMU --headless --crt-blur $blur --seconds 6 --dump-fb-at "5:$T/d.png" --dump-fb-at "5:$T/d.ppm" \
+        >/dev/null 2>&1
+    python3 - "$T/d.png" "$T/d.ppm" <<'PY' || { echo "FAIL png: --crt-blur $blur dump differs from the PPM"; exit 1; }
+import struct, sys, zlib
+png, ppm = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
+assert png[:8] == b"\x89PNG\r\n\x1a\n"
+pos, idat, ihdr = 8, b"", None
+while pos < len(png):
+    n, t = struct.unpack(">I4s", png[pos:pos + 8]); d = png[pos + 8:pos + 8 + n]
+    assert zlib.crc32(t + d) == struct.unpack(">I", png[pos + 8 + n:pos + 12 + n])[0], t
+    if t == b"IHDR": ihdr = struct.unpack(">IIBBBBB", d)
+    if t == b"IDAT": idat += d
+    pos += 12 + n
+w, h = ihdr[:2]; assert ihdr[2:] == (8, 2, 0, 0, 0)
+raw = zlib.decompress(idat); row = 1 + 3 * w
+assert len(raw) == row * h and all(raw[y * row] == 0 for y in range(h))
+pix = b"".join(raw[y * row + 1:(y + 1) * row] for y in range(h))
+head = b"P6\n%d %d\n255\n" % (w, h)
+assert ppm.startswith(head) and ppm[len(head):] == pix
+PY
+done
+echo "ok   png: screen dumps as PNG match the PPM ($(wc -c < "$T/d.png") bytes, CRT look, against $(wc -c < "$T/d.ppm"))"

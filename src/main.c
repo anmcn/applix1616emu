@@ -237,8 +237,8 @@ static void usage(const char *a0)
     fprintf(stderr,
             "Test and debug options (command line only):\n"
             "  --cycles N | --seconds S    stop after N CPU cycles / S emulated seconds\n"
-            "  --dump-fb FILE.ppm          write the display at exit\n"
-            "  --dump-fb-at S:FILE.ppm     write the display at S emulated seconds (repeatable)\n"
+            "  --dump-fb FILE              write the display at exit (PNG if FILE ends in .png, else PPM)\n"
+            "  --dump-fb-at S:FILE         write the display at S emulated seconds (repeatable)\n"
             "  --reset-at S                press the reset button (warm reset) at S emulated seconds (repeatable)\n"
             "  --keys TEXT --keys-at S     type TEXT (\\n = Return, bytes 1-26 Ctrl+A-Z) after S emulated seconds\n"
             "  --log-io                    log peripheral accesses and bus errors\n"
@@ -495,7 +495,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < nshots; i++)
             if (!shots[i].done && base_cycles >= shots[i].at) {
                 shots[i].done = true;
-                if (!video_write_ppm(shots[i].path)) fprintf(stderr, "cannot render display to %s\n", shots[i].path);
+                if (!video_write_image(shots[i].path)) fprintf(stderr, "cannot render display to %s\n", shots[i].path);
             }
         if (crtc_frames() != last_frame) {
             last_frame = crtc_frames();
@@ -518,8 +518,8 @@ int main(int argc, char **argv)
                 else if (rst) warm_reset();
                 if (shot) {
                     char name[64];
-                    snprintf(name, sizeof name, "shot%03d.ppm", shot_n++);
-                    if (video_write_ppm(name)) fprintf(stderr, "wrote %s\n", name);
+                    snprintf(name, sizeof name, "shot%03d.png", shot_n++);
+                    if (video_write_image(name)) fprintf(stderr, "wrote %s\n", name);
                 }
             }
             if (realtime) {
@@ -554,7 +554,7 @@ int main(int argc, char **argv)
             fclose(f);
         }
     }
-    if (dump && !video_write_ppm(dump)) fprintf(stderr, "cannot render display to %s\n", dump);
+    if (dump && !video_write_image(dump)) fprintf(stderr, "cannot render display to %s\n", dump);
     ssdcc_report();
     ncr_report();
     bus_report_rom_writes();

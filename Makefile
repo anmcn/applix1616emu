@@ -4,6 +4,8 @@ BUILD   := build
 MUS     := vendor/musashi
 SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
 SDL_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
+ZLIB_CFLAGS := $(shell pkg-config --cflags zlib 2>/dev/null)
+ZLIB_LIBS   := $(shell pkg-config --libs zlib 2>/dev/null || echo -lz)
 
 # Musashi is configured from the command line so the vendored sources stay untouched.
 MUSFLAGS := -DM68K_EMULATE_010=1 -DM68K_EMULATE_EC020=0 -DM68K_EMULATE_020=0 \
@@ -18,7 +20,7 @@ CFLAGS  ?= -O2 -g
 LDFLAGS ?=
 # The version (tools/version.sh): VERSION, or the git tag and commit.
 VERSION := $(shell tools/version.sh)
-CFLAGS  += -Wall -Wextra -std=gnu11 $(SDL_CFLAGS) -I$(MUS) -Isrc
+CFLAGS  += -Wall -Wextra -std=gnu11 $(SDL_CFLAGS) $(ZLIB_CFLAGS) -I$(MUS) -Isrc
 MUSCFLAGS := -O2 -g -w -I$(MUS) -include src/musashi_hooks.h $(MUSFLAGS)
 
 SRCS := main bus via6522 scc8530 crtc6845 video serial gui leds ledband audio ssdcc ssdcc_z80 wd1772 ncr5380 control bridge crt mouse smartwatch config live hostdir
@@ -49,7 +51,7 @@ $(BUILD)/z80.o: vendor/z80/z80.c vendor/z80/z80.h Makefile | $(BUILD)
 	$(CC) -O2 -g -w -c -o $@ $<
 
 $(BUILD)/emu1616: $(OBJS) $(MUSOBJS) $(PANEL_OBJS) $(BUILD)/z80.o $(BUILD)/romdata.o $(BUILD)/version.o
-	$(CC) $(LDFLAGS) -o $@ $^ $(SDL_LIBS) -lm
+	$(CC) $(LDFLAGS) -o $@ $^ $(SDL_LIBS) $(ZLIB_LIBS) -lm
 
 # Rewritten only when the version changes, so it relinks only then.
 $(BUILD)/version.c: FORCE | $(BUILD)

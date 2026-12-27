@@ -19,6 +19,9 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <zlib.h>
 
 #include "emu.h"
 
@@ -82,7 +85,57 @@ u32 video_border_rgb(void)
     return r << 16 | g << 8 | b;
 }
 
-bool video_write_ppm(const char *path)
+/* One PNG chunk: length, type, data, CRC of type and data. */
+static void png_chunk(FILE *f, const char *type, const u8 *d, u32 n)
+{
+    u8 b[8] = { n >> 24, n >> 16, n >> 8, n, type[0], type[1], type[2], type[3] };
+    fwrite(b, 1, 8, f);
+    if (n) fwrite(d, 1, n, f);
+    uLong crc = crc32(0, b + 4, 4);
+    if (n) crc = crc32(crc, d, n); /* crc32() with no buffer returns the initial value */
+    u8 c[4] = { crc >> 24, crc >> 16, crc >> 8, crc };
+    fwrite(c, 1, 4, f);
+}
+
+/* 8-bit RGB PNG, every row with filter 0 (none), compressed by zlib. */
+static bool write_png(FILE *f, const u32 *px, int stride, int w, int h)
+{
+    size_t rowb = 1 + (size_t)w * 3, rawn = rowb * h;
+    uLongf zn = compressBound(rawn);
+    u8 *raw = malloc(rawn), *z = malloc(zn);
+    bool ok = raw && z;
+    if (ok) {
+        for (int y = 0; y < h; y++) {
+            u8 *r = raw + rowb * y;
+            *r++ = 0;
+            for (int x = 0; x < w; x++, r += 3) {
+                u32 p = px[y * stride + x];
+                r[0] = p >> 16, r[1] = p >> 8, r[2] = p;
+            }
+        }
+        ok = compress2(z, &zn, raw, rawn, 9) == Z_OK;
+    }
+    if (ok) {
+        static const u8 sig[8] = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }; /* \x89 PNG CR LF ^Z LF */
+        u8 ihdr[13] = { w >> 24, w >> 16, w >> 8, w, h >> 24, h >> 16, h >> 8, h, 8, 2, 0, 0, 0 };
+        fwrite(sig, 1, 8, f);
+        png_chunk(f, "IHDR", ihdr, 13);
+        png_chunk(f, "IDAT", z, zn);
+        png_chunk(f, "IEND", NULL, 0);
+    }
+    free(raw);
+    free(z);
+    return ok;
+}
+
+static bool ends_with_png(const char *path)
+{
+    size_t n = strlen(path);
+    return n >= 4 && !strcasecmp(path + n - 4, ".png");
+}
+
+/* The display as PNG when the name ends in .png, else as binary PPM. */
+bool video_write_image(const char *path)
 {
     enum { MW = 2048, MH = 1024 };
     u32 *px = calloc(MW * MH, sizeof *px);
@@ -99,15 +152,22 @@ bool video_write_ppm(const char *path)
     }
     FILE *f = fopen(path, "wb");
     if (!f) { free(px); return false; }
-    fprintf(f, "P6\n%d %d\n255\n", w, h);
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
-            u32 p = px[y * stride + x];
-            fputc((p >> 16) & 255, f);
-            fputc((p >> 8) & 255, f);
-            fputc(p & 255, f);
-        }
-    fclose(f);
+    bool ok = true;
+    if (ends_with_png(path))
+        ok = write_png(f, px, stride, w, h);
+    else {
+        fprintf(f, "P6\n%d %d\n255\n", w, h);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                u32 p = px[y * stride + x];
+                fputc((p >> 16) & 255, f);
+                fputc((p >> 8) & 255, f);
+                fputc(p & 255, f);
+            }
+    }
+    ok = !ferror(f) & ok;
+    ok = (fclose(f) == 0) & ok;
     free(px);
-    return true;
+    if (!ok) remove(path);
+    return ok;
 }

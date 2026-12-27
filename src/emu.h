@@ -228,7 +228,7 @@ bool gui_panel(bool show);       /* show or hide the settings panel; false: ther
 /* ---- video.c ---- */
 /* Render the display into 32-bit 0x00RRGGBB pixels. Returns width/height. */
 int video_render(u32 *pixels, int max_w, int max_h, int *w, int *h);
-bool video_write_ppm(const char *path);
+bool video_write_image(const char *path); /* PNG if the name ends in .png, else PPM */
 /* The border colour as 0x00RRGGBB, from the video latch. */
 u32 video_border_rgb(void);
 

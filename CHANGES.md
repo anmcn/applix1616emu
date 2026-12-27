@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Screen dumps (`--dump-fb`, `--dump-fb-at`) are written as PNG when the file
+  name ends in `.png`, and as PPM otherwise. F12 in the window now saves
+  `shotNNN.png` instead of `shotNNN.ppm`. Building from source now needs the
+  zlib development package.
+
 - The built-in V4.7x editor (`edit`) no longer stops with a bus error on ^Q0
   to ^Q9 (go to a marker), a fault in the V4.7x rebuild. A latent fault in
   ^T (delete word), found in the published source, is also fixed.

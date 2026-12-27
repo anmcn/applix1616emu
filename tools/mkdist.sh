@@ -50,8 +50,8 @@ Unpack anywhere and run:
     bin/emu1616 --help          every option
     bin/emu1616 --version
 
-The bundle carries its own SDL2 (lib/). It needs glibc $(ldd --version | head -1 | awk '{print $NF}') or newer
-and a desktop session (X11 or Wayland). tools/disklib.py and tools/emu1616ctl
+The bundle carries its own SDL2 (lib/). It needs glibc $(ldd --version | head -1 | awk '{print $NF}') or newer,
+zlib (libz.so.1, part of every Linux base system) and a desktop session (X11 or Wayland). tools/disklib.py and tools/emu1616ctl
 need Python 3. README.md and docs/ describe the emulator; CHANGES.md lists
 what each release changed.
 

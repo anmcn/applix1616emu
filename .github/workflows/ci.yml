@@ -22,7 +22,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential pkg-config libsdl2-dev python3 git ca-certificates
+            build-essential pkg-config libsdl2-dev zlib1g-dev python3 git ca-certificates
 
       - uses: actions/checkout@v4
         with:

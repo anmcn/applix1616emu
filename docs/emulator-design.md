@@ -295,7 +295,9 @@ so MGR's one-pixel detail and dither patterns survive; in the 200-line modes
 the scan lines are unchanged. With the CRT look on, `--dump-fb`,
 `--dump-fb-at` and F12 write the simulated 1280 x 960 picture; with it off
 (`--crt-blur off`, or a headless run without `--crt-blur`) they write the
-exact frame, which is what the tests compare.
+exact frame, which is what the tests compare. A dump is a PNG when its name
+ends in `.png` (zlib compression, 8-bit RGB) and a binary PPM otherwise; the
+tests hash PPMs, and F12 writes `shotNNN.png` in the current directory.
 
 Not modelled: curvature, a shadow mask or aperture grille, phosphor
 persistence and glow. The tuning was judged by eye, not against a real 1616

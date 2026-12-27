@@ -95,8 +95,8 @@ platforms build from source.
 
 ## Building
 
-You need a C compiler, `make`, `pkg-config` and the SDL2 development package
-(`libsdl2-dev` on Debian and Ubuntu).
+You need a C compiler, `make`, `pkg-config` and the SDL2 and zlib development
+packages (`libsdl2-dev` and `zlib1g-dev` on Debian and Ubuntu).
 
     make
     ./build/emu1616
