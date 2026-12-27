@@ -401,8 +401,10 @@ void config_usage(FILE *f)
                 "partition table, or parts:VOL,VOL,... for a drive made of volume\n"
                 "files (one 1616/OS or Minix file system each), partitions 0, 1, ...\n"
                 "The SSDCC's /h0 and /h1 are partitions 0 and 1 of the ID 0 drive;\n"
-                "scsidvr.mrd serves ID 0 as /s0-/s3, xscsidvr.mrd ID 1 as /x0-/x3.\n"
-                "Images are written in place; make them read only to protect them";
+                "V4.7x (or scsidvr.mrd, xscsidvr.mrd) serves ID 0 as /s0-/s3 and\n"
+                "ID 1 as /x0-/x3. "
+                "Images are written in place; make them read only to\n"
+                "protect them";
         size_t ul = strlen(use);
         fprintf(f, "  %s%*s", use, ul < 27 ? (int)(28 - ul) : 2, "");
         for (const char *p = h; *p;) {

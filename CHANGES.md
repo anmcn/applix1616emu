@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The built-in V4.7x also finds a disk on SCSI ID 1, as `/x0` to `/x3`, the
+  names the original ID 1 driver used. Before, only ID 0 (`/s0` to `/s3`) was
+  found. A disk on any other ID now gets a warning at start-up, as no 1616
+  driver can reach it.
+
 - `disklib fsck` no longer reports an empty file's block map block as lost, so
   `--fix` no longer frees it. Images repaired with `--fix` that had empty
   files may have a block in use twice; `disklib fsck` now reports this.

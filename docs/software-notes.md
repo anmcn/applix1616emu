@@ -25,7 +25,8 @@ and settings. How the emulator models the hardware is in
 ## Memory board SCSI disks (/s0 to /s3)
 
 Disks on the memory board's SCSI port need the `scsidvr` driver. The
-built-in V4.7x has it in ROM, so `/s0` appears with no MRD. On V4.5a the
+built-in V4.7x has it in ROM, so `/s0` (ID 0) and `/x0` (ID 1) appear with
+no MRD. On V4.5a the
 driver is loaded from `mrdrivers` on the boot disk; on V4.7x an MRD loaded
 that way replaces the ROM's driver. How the emulator models the port is in
 `docs/emulator-design.md`, "Memory board SCSI".
@@ -33,7 +34,8 @@ that way replaces the ROM's driver. How the emulator models the port is in
 - A ready drive with the driver, utilities and editors: `tools/mksysdisk.sh`
   (`docs/howto/system-disk.md`).
 - Attach a whole-drive image with `--scsi 0=drive.img` (ID 0 is `/s0` to
-  `/s3`; `xscsidvr.mrd` serves ID 1 as `/x0` to `/x3`). `--scsi` fits the memory
+  `/s3`, ID 1 is `/x0` to `/x3`; on V4.5a ID 1 needs `xscsidvr.mrd`). The
+  1616's drivers serve no other ID. `--scsi` fits the memory
   board even with `--ram-exp 0`, as a board with no RAM mapped.
 - The same drive is the SSDCC's `/h0` and `/h1` (partitions 0 and 1), so a
   machine with both cards boots from `/h0` with no floppy: put

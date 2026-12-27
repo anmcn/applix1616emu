@@ -463,6 +463,26 @@ else
     echo "skip ROM SCSI driver test (A26 or B176 zip not present)"
 fi
 
+# 7c. The ROM's driver serves SCSI IDs 0 and 1, as scsidvr.mrd and
+# xscsidvr.mrd did (../os47 README.md, V4.7x): ID 0 as /s0 to /s3 and ID 1 as
+# /x0 to /x3. Copy /x1 -> /x0 -> /s0 and check both copies on the host.
+if [ -z "$ROM_H" ] && [ -f "$A26" ] && [ -f "$B176" ]; then
+    python3 tools/disklib.py mkscsi "$T/i0.img" "$A26" >/dev/null &&
+        python3 tools/disklib.py mkscsi "$T/i1.img" "$A26" "$B176" >/dev/null || { echo "FAIL ROM scsi ID 1: mkscsi"; exit 1; }
+    timeout 200 $EMU --headless --scsi 0="$T/i0.img" --scsi 1="$T/i1.img" --serial-a "file:$T/i.txt" --seconds 40 \
+        --keys-at 15 --keys 'copy /x1/grep.xrel /x0/g.xrel\ncopy /x0/g.xrel /s0/g2.xrel\ndir /x0 >sa: }sa:\ndir /s0 >sa: }sa:\n' \
+        >/dev/null 2>&1
+    grep -q "Device: /x0 " "$T/i.txt" && grep -q "g2.xrel" "$T/i.txt" ||
+        { echo "FAIL ROM scsi ID 1: no /x0, or no g2.xrel in the /s0 listing"; exit 1; }
+    python3 tools/disklib.py get "$T/i1.img@1" /grep.xrel "$T/iw" >/dev/null &&
+        python3 tools/disklib.py get "$T/i1.img@0" /g.xrel "$T/ia" >/dev/null &&
+        python3 tools/disklib.py get "$T/i0.img@0" /g2.xrel "$T/ib" >/dev/null &&
+        cmp -s "$T/iw" "$T/ia" && cmp -s "$T/iw" "$T/ib" || { echo "FAIL ROM scsi ID 1: copied file differs"; exit 1; }
+    echo "ok   memory board SCSI driver in ROM: ID 0 as /s0 and ID 1 as /x0 and /x1, copies checked"
+else
+    echo "skip ROM SCSI ID 1 test (built-in V4.7x, A26 and B176 needed)"
+fi
+
 # 8. Warm reset with hard disks: boot from a two-partition drive on the memory
 # board SCSI (seen by the SSDCC as /h0 and /h1), press reset, then list /h0.
 # The machine must boot from the disk again and read /h0's bitmap. 1616/OS

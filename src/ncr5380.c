@@ -679,6 +679,9 @@ bool ncr_attach(int id, const char *spec)
     for (int i = 0; i < t.nvol; i++) t.ro &= t.v[i].ro;
     t.spec = strdup(spec);
     if (id == 6) fprintf(stderr, "warning: SCSI ID 6 is the 1616's own ID; the driver cannot select it\n");
+    else if (id > 1)
+        fprintf(stderr, "warning: SCSI ID %d: the 1616's drivers serve IDs 0 (/s0 to /s3) and 1 (/x0 to /x3) "
+                        "only; this drive needs a program that drives the bus itself\n", id);
     drop(&tg[id]);
     tg[id] = t;
     return true;

@@ -369,7 +369,9 @@ is on b006), and the low-level code it links with, `ksrc/ssrom/scsi.c` and
   (`ksrc/ssrom/scsidvr.c`, `scsi.c`, `haulio.as`), but its makefile does not
   link them into the ROM and nothing calls `scsi_init()`, so V4.7a needs the
   MRD too. The built-in V4.7x has V1.2 of the driver in ROM (`../os47`
-  README, V4.7x): `/s0` to `/s3` with no MRD (test 7b). A `scsidvr.mrd`
+  README, V4.7x): `/s0` to `/s3` for ID 0 and `/x0` to `/x3` for ID 1, with no
+  MRD (tests 7b and 7c). A drive on IDs 2 to 5 or 7 gets a start-up warning:
+  no 1616 driver serves it. A `scsidvr.mrd`
   loaded from `mrdrivers` replaces them: in test 7 its `sdriver rw ww`
   reaches the copy, which only the MRD's driver sees.
 - **Address map.** The registers are at `$FFDE00` + 8 x n (n = 0 to 7), on the
