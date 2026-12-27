@@ -53,6 +53,15 @@ ROM.
   in `init` ("Init can't open /etc/ttys") on a console that cannot show it.
   It also leaves garbage bytes after the super block's magic and at the end
   of the last block (`howto/minix.md`).
+- **`fscheck` V1.3a** (a001, a083 and b003 `/bin`) reads only a file's
+  first block map block. For a file over 512 KB it reads past its 512-entry
+  buffer and offers to remove blocks or directories that are fine ("Directory
+  / uses blocks 514 to 33686531: remove this directory?"); answering yes, or
+  `-y`, destroys data. Its full check also takes over an hour on a 40 MB
+  partition. **V1.4** (a055 `/FSUTILS/FSCHECK.C`, CPW) checks large files, but
+  gives an empty file no block map block, so it reports that block as in no
+  file and `-y` frees it. Use V1.5a, which is in the starter disk's `/bin`
+  (source and details in the disk repository's `src/fscheck`).
 
 ## Drivers
 
