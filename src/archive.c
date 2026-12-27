@@ -359,3 +359,45 @@ bool arc_read_rom(const char *path, u8 *h, u8 *l, char *err, size_t en)
     fclose(f);
     return ok;
 }
+
+/* Copy the whole of fd to path, through a temporary file in the same
+ * directory and a rename, so a failed write leaves no partial file. An
+ * existing path is refused unless force. */
+bool arc_save_fd(int fd, const char *path, bool force, char *err, size_t en)
+{
+    struct stat st;
+    if (!force && stat(path, &st) == 0) {
+        snprintf(err, en, "%s exists (-f replaces it)", path);
+        return false;
+    }
+    if (fstat(fd, &st) < 0) { snprintf(err, en, "cannot read the image: %s", strerror(errno)); return false; }
+    size_t pl = strlen(path);
+    char *tmp = malloc(pl + 16);
+    if (!tmp) { snprintf(err, en, "out of memory"); return false; }
+    snprintf(tmp, pl + 16, "%s.tmpXXXXXX", path);
+    int out = mkstemp(tmp);
+    if (out < 0) {
+        snprintf(err, en, "%s: %s", path, strerror(errno));
+        free(tmp);
+        return false;
+    }
+    mode_t um = umask(0);
+    umask(um);
+    bool ok = fchmod(out, 0666 & ~um) == 0;
+    static u8 b[1 << 16];
+    for (off_t pos = 0; ok && pos < st.st_size;) {
+        ssize_t k = pread(fd, b, sizeof b, pos);
+        if (k < 0 && errno == EINTR) continue;
+        ok = k > 0 && write_all(out, b, (size_t)k);
+        pos += k > 0 ? k : 0;
+    }
+    ok = ok && fsync(out) == 0;
+    ok = (close(out) == 0) && ok;
+    if (ok && rename(tmp, path) < 0) ok = false;
+    if (!ok) {
+        snprintf(err, en, "%s: %s", path, strerror(errno));
+        unlink(tmp);
+    }
+    free(tmp);
+    return ok;
+}

@@ -997,3 +997,20 @@ if [ -f "$A86" ] && [ -f "$A26" ] && [ -f "$B176" ]; then
 else
     echo "skip archive disk test (A86, A26 or B176 zip not present)"
 fi
+
+# 21. Keeping the changes to a compressed image (tests/save_image_test.py):
+# emu1616ctl save-image writes a zipped floppy and a gzipped SCSI drive to
+# plain files, the units go on with those files, and a parts: drive is refused.
+if [ -f "$A86" ] && [ -f "$A26" ] && [ -f "$B176" ]; then
+    python3 tools/disklib.py mkscsi "$T/sisd.img" "$A26" "$B176" >/dev/null && gzip -f "$T/sisd.img"
+    unzip -q -o "$A26" -d "$T/si"
+    chmod 644 "$T/si/applix_a0026/applix_a0026.raw"
+    if timeout 200 python3 tests/save_image_test.py "$EMU" "$T" "$A86" "$T/sisd.img.gz" \
+        "$T/si/applix_a0026/applix_a0026.raw" >"$T/si.txt" 2>&1 && grep -qx ok "$T/si.txt"; then
+        echo "ok   save-image: zipped floppy and gzipped SCSI drive saved and used; parts: refused"
+    else
+        echo "FAIL save-image: $(cat "$T/si.txt")"; exit 1
+    fi
+else
+    echo "skip save-image test (A86, A26 or B176 zip not present)"
+fi

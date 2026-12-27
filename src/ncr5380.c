@@ -147,6 +147,34 @@ void ncr_reset(void)
 void ncr_set_present(bool fitted) { present = fitted; }
 bool ncr_present(void) { return present; }
 
+bool ncr_busy(void) { return cur >= 0; }
+
+/* Write the drive on ID id to path and use that file from now on (a drive
+ * unpacked from a .gz or .zip, or any whole-drive image). Not for drives
+ * built from volume files. The settings follow, so a saved config names it. */
+bool ncr_save_image(int id, const char *path, bool force, char *msg, size_t n)
+{
+    if (id < 0 || id >= NIDS || !tg[id].nvol) { snprintf(msg, n, "no drive on SCSI ID %d", id); return false; }
+    struct target *t = &tg[id];
+    if (t->parts) {
+        snprintf(msg, n, "SCSI ID %d is built from volume files (parts:); save-image takes a whole-drive image", id);
+        return false;
+    }
+    char err[600];
+    if (!arc_save_fd(t->v[0].fd, path, force, err, sizeof err)) { snprintf(msg, n, "%s", err); return false; }
+    int fd = open(path, O_RDWR);
+    if (fd < 0) { snprintf(msg, n, "%s: %s", path, strerror(errno)); return false; }
+    close(t->v[0].fd);
+    free(t->v[0].path);
+    free(t->spec);
+    t->v[0].fd = fd;
+    t->v[0].ro = t->ro = false;
+    t->v[0].path = strdup(path);
+    t->spec = strdup(path);
+    snprintf(msg, n, "SCSI ID %d saved to %s, which it uses from now on", id, path);
+    return true;
+}
+
 /* ---- target ---- */
 
 static void enter(int ph)
@@ -580,7 +608,8 @@ static bool open_vol(const char *path, bool whole, struct vol *v)
     if (arc_compressed(path)) {
         char err[512];
         if ((fd = arc_open_image(path, err, sizeof err)) < 0) { fprintf(stderr, "%s\n", err); return false; }
-        fprintf(stderr, "warning: %s is compressed: it is unpacked into memory, and changes to it are lost at exit\n", path);
+        fprintf(stderr, "warning: %s is compressed: it is unpacked into memory, and changes to it are lost at exit "
+                        "unless saved (emu1616ctl save-image)\n", path);
     } else {
         fd = open(path, O_RDWR);
         if (fd < 0 && (errno == EACCES || errno == EROFS)) {

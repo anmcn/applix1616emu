@@ -513,21 +513,21 @@ not modelled: the emulator answers the byte protocol that the OS driver
 card's 5380 in `src/ncr5380.c`), with floppies and the `--scsi` drives
 (`docs/ssdcc-emulation.md`, "The emulator today").
 
-- Options `--fd0`, `--fd1` (units 0 and 1, `/f0` and `/f1`). An image is a
-  flat file of 1 KB logical blocks; the floppy collection's `.raw` files
-  (819,200 bytes, 800 blocks) load as they are, and so do the collection's
-  zips. A `.gz` or `.zip` image (floppy, SCSI drive or `parts:` volume) is
-  unpacked into an anonymous memory file (`memfd_create`, `src/archive.c`),
-  so the drives use it through a file descriptor like any image; writes stay
-  in memory and are lost at exit, with a warning at start-up. From a zip the
-  image is its one file ending `.raw` or `.img`, or its only file; a zip
-  with several is refused. The zip reader takes stored and deflated entries
-  and checks their CRCs; Zip64 and encryption are refused. Units 2 and
-  3 (`/h0` and `/h1`) are partitions 0 and 1 of the drive on SCSI ID 0, as
-  on the real card ("Memory board SCSI"). A single file system image is
-  attached as `--scsi 0=parts:FILE`, two as `--scsi 0=parts:H0,H1`. The
-  earlier `--hd0` and `--hd1` options, and `hd0` and `hd1` in config files,
-  now fail with a message that gives this form.
+- Options `--fd0`, `--fd1` (units 0 and 1, `/f0` and `/f1`). An image is a flat
+  file of 1 KB logical blocks; the floppy collection's `.raw` files (819,200
+  bytes, 800 blocks) load as they are, and so do the collection's zips. A `.gz`
+  or `.zip` image (floppy, SCSI drive or `parts:` volume) is unpacked into an
+  anonymous memory file (`memfd_create`, `src/archive.c`), so the drives use it
+  through a file descriptor like any image; writes stay in memory and are lost
+  at exit, with a warning at start-up, unless `emu1616ctl save-image` writes
+  them to a file (see "Changing disks while running"). From a zip the image is
+  its one file ending `.raw` or `.img`, or its only file; a zip with several is
+  refused. The zip reader takes stored and deflated entries and checks their
+  CRCs; Zip64 and encryption are refused. Units 2 and 3 (`/h0` and `/h1`) are
+  partitions 0 and 1 of the drive on SCSI ID 0, as on the real card ("Memory
+  board SCSI"). A single file system image is attached as `--scsi 0=parts:FILE`,
+  two as `--scsi 0=parts:H0,H1`. The earlier `--hd0` and `--hd1` options, and
+  `hd0` and `hd1` in config files, now fail with a message that gives this form.
 - `--ssdcc-serial-a SPEC` and `--ssdcc-serial-b SPEC` give the card's two
   Z8530 channels (Z80 ports `60`-`63`) the same host devices as `--serial-a`.
   They apply with `--ssdcc-rom` only, at power on.
@@ -610,8 +610,19 @@ original disks.
 `tools/emu1616ctl` sends it one command per connection: `status`, `insert UNIT
 PATH`, `eject UNIT`, `reset [cold]`, `type TEXT`, `mouse DX DY [BUTTONS]` and
 `serial a|b SPEC|unplug` (see "Host serial ports"), `get`, `set KEY VALUE` and
-`save PATH` (see "Configuration"), `panel open|close` (see "Front ends") and
-`leds` (see "LEDs").
+`save PATH` (see "Configuration"), `save-image [-f] UNIT PATH`, `panel
+open|close` (see "Front ends") and `leds` (see "LEDs").
+
+`save-image` writes the image in `fd0`, `fd1` or `scsiN` to a plain file and
+switches the unit to it, so the changes to an image unpacked from a `.gz` or
+`.zip` survive the exit; it also works as "save as" for an ordinary image. The
+copy goes to a temporary file in the same directory and is renamed into place;
+an existing file is replaced only with `-f`. It waits until neither the SSDCC
+nor the SCSI bus is in the middle of a command. The drives write every sector
+at once and 1616/OS keeps no write cache, so the copy is the disk as it is at
+that moment; saving while a program is still writing gives what pulling the
+disk out then would. The settings follow (`get`, `save`). A drive built from
+volume files (`parts:`) is refused (test 21).
 The reply starts with `ok` or `error:`. The tool sends absolute paths, because
 the emulator may run in another directory; it reads the socket from `-s PATH` or
 `$EMU1616_CONTROL`. `src/control.c` polls the socket once per emulated frame, so

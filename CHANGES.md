@@ -4,7 +4,9 @@
 
 - Floppy and SCSI disk images can be given as `.zip` or `.gz` files, such as
   the zips of the disk collection. They are unpacked into memory: the
-  emulator warns at start-up that changes to them are lost at exit.
+  emulator warns at start-up that changes to them are lost at exit, unless
+  `emu1616ctl save-image UNIT FILE` saves the disk to a plain file, which the
+  emulator then goes on using.
 - `--rom FILE` runs a ROM from the zip that holds its two halves (for
   example `1616os_v45.zip`), or from a 128 KB image. `--rom-h` and `--rom-l`
   also take `.gz` files.

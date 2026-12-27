@@ -236,6 +236,10 @@ bool arc_compressed(const char *path);                       /* the name ends in
 int arc_open_image(const char *path, char *err, size_t n);   /* unpacked into a memory file: its fd, or -1 */
 u8 *arc_read_file(const char *path, size_t *len, char *err, size_t n); /* plain or compressed; malloc'd */
 bool arc_read_rom(const char *path, u8 *h, u8 *l, char *err, size_t n); /* --rom: two 64 KB halves */
+bool arc_save_fd(int fd, const char *path, bool force, char *err, size_t n); /* whole fd to a new file */
+int ssdcc_image_fd(int unit); /* a floppy unit's image file, or -1 */
+bool ncr_busy(void);          /* a target holds the bus */
+bool ncr_save_image(int id, const char *path, bool force, char *msg, size_t n); /* copy, then use the copy */
 /* The border colour as 0x00RRGGBB, from the video latch. */
 u32 video_border_rgb(void);
 

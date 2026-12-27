@@ -18,6 +18,10 @@
  *   set KEY VALUE          change a live setting (fd0, fd1, serial-a/b, crt-blur)
  *                          at once; any other at the next power cycle
  *   save PATH              write the current settings as a config file
+ *   save-image [-f] UNIT PATH  write a unit's image (fd0, fd1, scsiN) to a plain
+ *                          file and use that file from then on: keeps the
+ *                          changes to an image unpacked from a .gz or .zip;
+ *                          -f replaces an existing file
  *   panel open|close       show or hide the window's settings panel
  *   help
  *
@@ -144,7 +148,7 @@ static bool run_command(struct client *c, char *line)
 
     if (!verb || !strcmp(verb, "help")) {
         reply(c, "ok\nstatus\ninsert fd0|fd1 PATH\neject fd0|fd1\nreset [cold]\ntype TEXT\n"
-                 "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\nget [KEY]\nset KEY VALUE\nsave PATH\npanel open|close\nleds\n"
+                 "mouse DX DY [BUTTONS]\nserial a|b SPEC|unplug\nget [KEY]\nset KEY VALUE\nsave PATH\nsave-image [-f] UNIT PATH\npanel open|close\nleds\n"
                  "file put HOST GUEST\nfile get GUEST HOST\nfile ls|rm|mkdir GUEST\nrun COMMAND\n");
     } else if (!strcmp(verb, "status")) {
         int n = snprintf(out, sizeof out, "ok\nversion: %s\ntime: %.3f s\nkeys queued: %zu\n", emu_version,
@@ -253,6 +257,42 @@ static bool run_command(struct client *c, char *line)
         if (r == LIVE_WAIT) return false;
         snprintf(out, sizeof out, r == LIVE_DONE ? "ok\n%s\n" : "error: %s\n", msg);
         reply(c, out);
+    } else if (!strcmp(verb, "save-image")) {
+        /* save-image [-f] UNIT PATH; the path is the rest of the line. */
+        bool force = unit && !strcmp(unit, "-f");
+        if (force) {
+            unit = rest ? strtok(rest, " \t") : NULL;
+            rest = unit ? strtok(NULL, "") : NULL;
+            while (rest && (*rest == ' ' || *rest == '\t')) rest++;
+        }
+        if (!unit || !rest || !*rest) { reply(c, "error: save-image [-f] fd0|fd1|scsiN PATH\n"); return true; }
+        int fu = ssdcc_unit_number(unit);
+        if (fu == 0 || fu == 1) {
+            if (ssdcc_busy()) return false; /* not in the middle of a block transfer */
+            int fd = ssdcc_image_fd(fu);
+            if (fd < 0) { snprintf(out, sizeof out, "error: no image in %s\n", unit); reply(c, out); return true; }
+            if (!arc_save_fd(fd, rest, force, msg, sizeof msg)) {
+                snprintf(out, sizeof out, "error: %s\n", msg);
+                reply(c, out);
+                return true;
+            }
+            live_result r = live_set(unit, rest, msg, sizeof msg); /* the same contents, now from the file */
+            snprintf(out, sizeof out, r == LIVE_DONE ? "ok\n%s saved to %.900s, which it uses from now on\n"
+                                                     : "error: saved, but cannot switch to it: %s\n",
+                     r == LIVE_DONE ? unit : msg, rest);
+            reply(c, out);
+        } else if (!strncmp(unit, "scsi", 4) && unit[4] >= '0' && unit[4] <= '7' && !unit[5]) {
+            if (ncr_busy()) return false;
+            bool ok = ncr_save_image(unit[4] - '0', rest, force, msg, sizeof msg);
+            if (ok) {
+                char err[300];
+                config_parse(&g_cfg, config_find(unit), rest, NULL, err, sizeof err);
+                config_parse(&g_next, config_find(unit), rest, NULL, err, sizeof err);
+            }
+            snprintf(out, sizeof out, ok ? "ok\n%s\n" : "error: %s\n", msg);
+            reply(c, out);
+        } else
+            reply(c, "error: save-image takes fd0, fd1 or scsi0 to scsi7\n");
     } else if (!strcmp(verb, "save")) {
         /* The path is the rest of the line, spaces included. */
         char p[LINEMAX];

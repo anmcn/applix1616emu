@@ -142,7 +142,8 @@ static bool image_open(struct image *im, const char *path, char *err, size_t err
     int fd;
     if (arc_compressed(path)) {
         if ((fd = arc_open_image(path, err, errlen)) < 0) return false;
-        fprintf(stderr, "warning: %s is compressed: it is unpacked into memory, and changes to it are lost at exit\n", path);
+        fprintf(stderr, "warning: %s is compressed: it is unpacked into memory, and changes to it are lost at exit "
+                        "unless saved (emu1616ctl save-image)\n", path);
     } else {
         fd = open(path, O_RDWR);
         if (fd < 0 && (errno == EACCES || errno == EROFS)) {
@@ -174,6 +175,8 @@ static void image_describe(const struct image *im, char *buf, size_t len)
 }
 
 bool ssdcc_present(void) { return present || ssdcc_z80_fitted(); }
+
+int ssdcc_image_fd(int unit) { return unit >= 0 && unit < 2 ? units[unit].img.fd : -1; }
 
 /* Start-up, floppy units: "empty" fits the card with nothing in that unit. */
 bool ssdcc_attach(int unit, const char *path)
