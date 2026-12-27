@@ -168,6 +168,22 @@ not depend on across the call.
   unchanged, so programs that read the raw date and add 1900 still show
   19xx.
 
+## D10: ^T in the editor calls `fwd_fnw` without its second argument
+
+- **Where:** `seditor.c` `tosedit()`, line 543,
+  `delete(fwd_fnw(cur_ptr) - cur_ptr, 0)`. `fwd_fnw(ptr, notedit)` takes two
+  arguments and `delete(n)` one, so the `0` is outside the wrong bracket.
+- **Effect:** `fwd_fnw` reads `notedit` from whatever word is on the stack.
+  When it is not zero, the end-of-buffer test is skipped, and a word search
+  at the end of the file can run past the text. Not seen to misbehave: ^T in
+  the middle and at the end of a file gave the right text on both V4.5a and
+  V4.7x before the fix. The 1993 compiler probably pushed `delete`'s `0`
+  before making the inner call, which would leave a zero where `fwd_fnw`
+  looks; the V4.5a code has not been checked.
+- **Versions:** the V4.7a source; V4.5a probably not affected (above).
+- **Status:** fixed in V4.7x: `delete(fwd_fnw(cur_ptr, 0) - cur_ptr)`.
+- **Suggested fix:** as in V4.7x.
+
 ## Open items
 
 - Each new defect should get an entry here, with the source location, what a

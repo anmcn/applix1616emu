@@ -11,7 +11,7 @@
  *   eject UNIT
  *   reset [cold]           reset button, or power cycle (clears RAM; restarts
  *                          the emulator if power-on settings were changed)
- *   type TEXT              type on the keyboard; \n is Return, \\ a backslash
+ *   type TEXT              type on the keyboard; \n is Return, \\ a backslash, bytes 1-26 Ctrl+A-Z
  *   mouse DX DY [BUTTONS]  move the serial mouse
  *   serial a|b SPEC|unplug plug a device into a serial port, or pull the cable
  *   get [KEY]              settings as "key = value" lines (config.h), or one

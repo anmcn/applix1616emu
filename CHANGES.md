@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The built-in V4.7x editor (`edit`) no longer stops with a bus error on ^Q0
+  to ^Q9 (go to a marker), a fault in the V4.7x rebuild. A latent fault in
+  ^T (delete word), found in the published source, is also fixed.
+
 - The built-in V4.7x also finds a disk on SCSI ID 1, as `/x0` to `/x3`, the
   names the original ID 1 driver used. Before, only ID 0 (`/s0` to `/s3`) was
   found. A disk on any other ID now gets a warning at start-up, as no 1616

@@ -925,3 +925,16 @@ if [ -x ../gcc1616/tools/gcc1616 ] && [ -n "$B003" ] &&
 else
     echo "ok   bridge skipped (needs ../gcc1616 with its cross compiler, and library disk b003)"
 fi
+
+# 18. The ROM editor (edit): go to a marker (^K1 sets it, ^Q1 goes back to it)
+# and delete a word (^T). V4.7x up to 1.0.1 took the marker from the wrong
+# place (a bracket repair error) and stopped with a bus error; ^T called
+# fwd_fnw without its second argument (../os47 README, V4.7x). Control
+# characters in --keys type as Ctrl and the letter.
+# printf octal: \021 ^Q, \013 ^K, \001 ^A, \024 ^T; \\n stays the --keys Return.
+ED_KEYS=$(printf 'edit /rd/t\\none\\ntwo\\nthree\\n\021r\0131\021c\0211X\013x\\ntype /rd/t >sa:\\n')
+ED_KEYS=$ED_KEYS$(printf 'edit /rd/u\\none two three\001\001\024\013x\\ntype /rd/u >sa:\\n')
+timeout 120 $EMU --headless --seconds 40 --keys-at 12 --serial-a "file:$T/ed.txt" --keys "$ED_KEYS" >/dev/null 2>&1
+[ "$(tr -d '\r' < "$T/ed.txt" | head -1)" = Xone ] || { echo "FAIL editor: ^Q1 did not go back to marker 1"; exit 1; }
+tr -d '\r' < "$T/ed.txt" | grep -qx "one three" || { echo "FAIL editor: ^T did not delete the word"; exit 1; }
+echo "ok   editor: ^K1 and ^Q1 marker, ^T word delete"

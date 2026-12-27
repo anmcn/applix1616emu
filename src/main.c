@@ -66,11 +66,18 @@ static void type_service(u64 now)
     char ch = type_buf[type_pos++];
     u8 code;
     bool sh;
-    if (!ascii_to_xt(ch, &code, &sh)) return;
+    bool ctl = false;
+    if (!ascii_to_xt(ch, &code, &sh)) {
+        /* A control character with no key of its own (^A to ^Z): Ctrl and the letter */
+        if (ch < 1 || ch > 26 || !ascii_to_xt((char)(ch + 'a' - 1), &code, &sh)) return;
+        ctl = true;
+    }
+    if (ctl) via_key_push(0x1D);  /* left ctrl make */
     if (sh) via_key_push(0x2A);   /* left shift make */
     via_key_push(code);
     via_key_push(code | 0x80);
     if (sh) via_key_push(0xAA);   /* left shift break */
+    if (ctl) via_key_push(0x9D);  /* left ctrl break */
     type_next = now + CPU_HZ / 25;
 }
 
@@ -233,7 +240,7 @@ static void usage(const char *a0)
             "  --dump-fb FILE.ppm          write the display at exit\n"
             "  --dump-fb-at S:FILE.ppm     write the display at S emulated seconds (repeatable)\n"
             "  --reset-at S                press the reset button (warm reset) at S emulated seconds (repeatable)\n"
-            "  --keys TEXT --keys-at S     type TEXT (\\n = Return) after S emulated seconds\n"
+            "  --keys TEXT --keys-at S     type TEXT (\\n = Return, bytes 1-26 Ctrl+A-Z) after S emulated seconds\n"
             "  --log-io                    log peripheral accesses and bus errors\n"
             "  --trace-tail N              print the last N instructions at exit\n"
             "  --trace-from CYCLES         disassemble every instruction from then on (stderr)\n"
