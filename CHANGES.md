@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Floppy and SCSI disk images can be given as `.zip` or `.gz` files, such as
+  the zips of the disk collection. They are unpacked into memory: the
+  emulator warns at start-up that changes to them are lost at exit.
+- `--rom FILE` runs a ROM from the zip that holds its two halves (for
+  example `1616os_v45.zip`), or from a 128 KB image. `--rom-h` and `--rom-l`
+  also take `.gz` files.
+
 - Screen dumps (`--dump-fb`, `--dump-fb-at`) are written as PNG when the file
   name ends in `.png`, and as PPM otherwise. F12 in the window now saves
   `shotNNN.png` instead of `shotNNN.ppm`. Building from source now needs the

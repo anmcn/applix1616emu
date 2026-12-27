@@ -378,7 +378,12 @@ int main(int argc, char **argv)
     exp_megs = expmb;
     bus_set_dip((u8)cfg->dip);
     int ep_fix = cfg->enterproc_fix;
-    if (!cfg->rom_h) {
+    if (cfg->rom) {
+        if (!bus_load_rom_archive(cfg->rom)) {
+            fprintf(stderr, "cannot load ROM %s\n", cfg->rom);
+            return 1;
+        }
+    } else if (!cfg->rom_h) {
         /* The built-in 1616/OS V4.7x (builtin-rom/README.md), which builds its own
          * 68010 scheduler frame, so the V4.5a enterproc patch is not tried. */
         extern const unsigned char builtin_rom_h[], builtin_rom_l[];

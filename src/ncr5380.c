@@ -576,12 +576,19 @@ void ncr_card_reset(void)
 static bool open_vol(const char *path, bool whole, struct vol *v)
 {
     bool ro = false;
-    int fd = open(path, O_RDWR);
-    if (fd < 0 && (errno == EACCES || errno == EROFS)) {
-        fd = open(path, O_RDONLY);
-        ro = true;
+    int fd;
+    if (arc_compressed(path)) {
+        char err[512];
+        if ((fd = arc_open_image(path, err, sizeof err)) < 0) { fprintf(stderr, "%s\n", err); return false; }
+        fprintf(stderr, "warning: %s is compressed: it is unpacked into memory, and changes to it are lost at exit\n", path);
+    } else {
+        fd = open(path, O_RDWR);
+        if (fd < 0 && (errno == EACCES || errno == EROFS)) {
+            fd = open(path, O_RDONLY);
+            ro = true;
+        }
+        if (fd < 0) { fprintf(stderr, "%s: %s\n", path, strerror(errno)); return false; }
     }
-    if (fd < 0) { fprintf(stderr, "%s: %s\n", path, strerror(errno)); return false; }
     struct stat st;
     if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size < 2 * SECT) {
         fprintf(stderr, "%s: not a %s (a regular file of at least 1 KB)\n", path,

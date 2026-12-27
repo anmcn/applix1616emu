@@ -35,6 +35,7 @@ int smartwatch_access(u32 addr);       /* a ROM read cycle on U26L: -1, or the b
 /* ---- bus.c ---- */
 void bus_init(int expansion_mb);
 bool bus_load_rom(const char *high_path, const char *low_path);
+bool bus_load_rom_archive(const char *path); /* --rom: see archive.c */
 void bus_load_rom_data(const u8 *high, const u8 *low); /* two 64 KB halves */
 void bus_reset(void);
 int bus_patch_enterproc(void); /* 68010 scheduler frame fix; see docs/68010-scheduler-frame.md */
@@ -229,6 +230,12 @@ bool gui_panel(bool show);       /* show or hide the settings panel; false: ther
 /* Render the display into 32-bit 0x00RRGGBB pixels. Returns width/height. */
 int video_render(u32 *pixels, int max_w, int max_h, int *w, int *h);
 bool video_write_image(const char *path); /* PNG if the name ends in .png, else PPM */
+
+/* archive.c: .gz and .zip disk images and ROMs */
+bool arc_compressed(const char *path);                       /* the name ends in .gz or .zip */
+int arc_open_image(const char *path, char *err, size_t n);   /* unpacked into a memory file: its fd, or -1 */
+u8 *arc_read_file(const char *path, size_t *len, char *err, size_t n); /* plain or compressed; malloc'd */
+bool arc_read_rom(const char *path, u8 *h, u8 *l, char *err, size_t n); /* --rom: two 64 KB halves */
 /* The border colour as 0x00RRGGBB, from the video latch. */
 u32 video_border_rgb(void);
 

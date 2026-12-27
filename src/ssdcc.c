@@ -139,12 +139,18 @@ static void hd_size_warning(int unit, const struct image *im)
 static bool image_open(struct image *im, const char *path, char *err, size_t errlen)
 {
     bool ro = false;
-    int fd = open(path, O_RDWR);
-    if (fd < 0 && (errno == EACCES || errno == EROFS)) {
-        fd = open(path, O_RDONLY);
-        ro = true;
+    int fd;
+    if (arc_compressed(path)) {
+        if ((fd = arc_open_image(path, err, errlen)) < 0) return false;
+        fprintf(stderr, "warning: %s is compressed: it is unpacked into memory, and changes to it are lost at exit\n", path);
+    } else {
+        fd = open(path, O_RDWR);
+        if (fd < 0 && (errno == EACCES || errno == EROFS)) {
+            fd = open(path, O_RDONLY);
+            ro = true;
+        }
+        if (fd < 0) { snprintf(err, errlen, "%s: %s", path, strerror(errno)); return false; }
     }
-    if (fd < 0) { snprintf(err, errlen, "%s: %s", path, strerror(errno)); return false; }
     struct stat st;
     if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size < BLK) {
         snprintf(err, errlen, "%s: not a disk image (a regular file of at least 1 KB)", path);

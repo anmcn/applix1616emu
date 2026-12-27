@@ -966,3 +966,34 @@ assert ppm.startswith(head) and ppm[len(head):] == pix
 PY
 done
 echo "ok   png: screen dumps as PNG match the PPM ($(wc -c < "$T/d.png") bytes, CRT look, against $(wc -c < "$T/d.ppm"))"
+
+# 20. Compressed images and ROMs (archive.c): --rom with a zip of both halves
+# and with a gzipped 128 KB image gives the same screen as --rom-h/--rom-l; a
+# zipped floppy (A86) boots and takes a write, with a warning, and the zip is
+# left as it was; a gzipped SCSI drive takes a copy between its partitions.
+if [ -f rom/1616os_v45.zip ] && [ -f rom/1616oshv.045 ] && [ -f rom/1616oslv.045 ]; then
+    $EMU --headless --rom-h rom/1616oshv.045 --rom-l rom/1616oslv.045 --seconds 8 --dump-fb "$T/ra.ppm" >/dev/null 2>&1
+    $EMU --headless --rom rom/1616os_v45.zip --seconds 8 --dump-fb "$T/rb.ppm" >/dev/null 2>&1
+    unzip -p rom/1616os_v45.zip 1616osv.045 | gzip > "$T/rw.gz"
+    $EMU --headless --rom "$T/rw.gz" --seconds 8 --dump-fb "$T/rc.ppm" >/dev/null 2>&1
+    cmp -s "$T/ra.ppm" "$T/rb.ppm" && cmp -s "$T/ra.ppm" "$T/rc.ppm" ||
+        { echo "FAIL archive: --rom from a zip or .gz does not boot as the halves do"; exit 1; }
+    echo "ok   archive: --rom from a zip of the halves and from a gzipped whole image"
+else
+    echo "skip archive ROM test (rom/1616os_v45.zip and its halves not present)"
+fi
+if [ -f "$A86" ] && [ -f "$A26" ] && [ -f "$B176" ]; then
+    before=$(md5sum < "$A86")
+    timeout 100 $EMU --headless --fd0 "$A86" --seconds 40 --keys-at 25 --serial-a "file:$T/az.txt" \
+        --keys 'copy /f0/mrdrivers /f0/newfile\ndir /f0 >sa: }sa:\n' >/dev/null 2>"$T/az.err"
+    grep -q newfile "$T/az.txt" && grep -q "is compressed: it is unpacked into memory" "$T/az.err" &&
+        [ "$before" = "$(md5sum < "$A86")" ] ||
+        { echo "FAIL archive: zipped floppy does not boot, take a write and stay unchanged"; exit 1; }
+    python3 tools/disklib.py mkscsi "$T/zsd.img" "$A26" "$B176" >/dev/null && gzip -f "$T/zsd.img"
+    timeout 100 $EMU --headless --scsi 0="$T/zsd.img.gz" --seconds 30 --keys-at 15 --serial-a "file:$T/zs2.txt" \
+        --keys 'copy /s1/grep.xrel /s0/g.xrel\ndir /s0 >sa: }sa:\n' >/dev/null 2>&1
+    grep -q g.xrel "$T/zs2.txt" || { echo "FAIL archive: gzipped SCSI drive does not take a copy"; exit 1; }
+    echo "ok   archive: zipped floppy boots and takes a write (zip unchanged), gzipped SCSI drive"
+else
+    echo "skip archive disk test (A86, A26 or B176 zip not present)"
+fi

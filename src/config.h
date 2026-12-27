@@ -29,6 +29,7 @@ enum { CFG_MACHINE, CFG_MEDIA, CFG_PORTS, CFG_DISPLAY, CFG_HOST, CFG_NGROUPS };
 
 typedef struct emu_config {
     /* machine: takes effect at power on */
+    char *rom;           /* whole ROM (zip of both halves, or 128 KB image); NULL: rom_h and rom_l */
     char *rom_h, *rom_l; /* NULL: the built-in ROM */
     int cpu;             /* 0 = 68000, 1 = 68010 */
     double mhz;          /* -1 = the processor's clock */

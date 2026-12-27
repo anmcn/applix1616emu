@@ -6,7 +6,8 @@ Phases 3 and 4 are not started.
 ## Goal
 
 A faithful emulator of the Applix 1616 that boots 1616/OS (the built-in
-V4.7x, `builtin-rom/`, or any ROM pair given with `--rom-h` and `--rom-l`),
+V4.7x, `builtin-rom/`, or another ROM given with `--rom-h` and `--rom-l`, or
+with `--rom` as a zip of both halves or a 128 KB image; `src/archive.c`),
 runs its software, and ultimately boots from SCSI disk images through
 the memory-mapped NCR5380 on the RAM expansion board.
 
@@ -514,7 +515,14 @@ card's 5380 in `src/ncr5380.c`), with floppies and the `--scsi` drives
 
 - Options `--fd0`, `--fd1` (units 0 and 1, `/f0` and `/f1`). An image is a
   flat file of 1 KB logical blocks; the floppy collection's `.raw` files
-  (819,200 bytes, 800 blocks) load as they are, once unzipped. Units 2 and
+  (819,200 bytes, 800 blocks) load as they are, and so do the collection's
+  zips. A `.gz` or `.zip` image (floppy, SCSI drive or `parts:` volume) is
+  unpacked into an anonymous memory file (`memfd_create`, `src/archive.c`),
+  so the drives use it through a file descriptor like any image; writes stay
+  in memory and are lost at exit, with a warning at start-up. From a zip the
+  image is its one file ending `.raw` or `.img`, or its only file; a zip
+  with several is refused. The zip reader takes stored and deflated entries
+  and checks their CRCs; Zip64 and encryption are refused. Units 2 and
   3 (`/h0` and `/h1`) are partitions 0 and 1 of the drive on SCSI ID 0, as
   on the real card ("Memory board SCSI"). A single file system image is
   attached as `--scsi 0=parts:FILE`, two as `--scsi 0=parts:H0,H1`. The

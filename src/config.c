@@ -16,8 +16,12 @@
                  "drive on SCSI ID " #i ": a whole-drive image, or parts:VOL,VOL,..."}
 
 static const cfg_setting tab[] = {
+    {"rom", CFG_PATH, CFG_MACHINE, 0, F(rom), NULL, 0, 0, "--rom FILE",
+     "a ROM to run instead of the built-in 1616/OS V4.7x: a .zip holding both\n"
+     "halves (names differing only in H and L), or a 128 KB image with the\n"
+     "halves interleaved (also .gz)"},
     {"rom-h", CFG_PATH, CFG_MACHINE, 0, F(rom_h), NULL, 0, 0, "--rom-h FILE --rom-l FILE",
-     "ROM halves to run instead of the built-in 1616/OS V4.7x"},
+     "ROM halves to run instead (each may be .gz)"},
     {"rom-l", CFG_PATH, CFG_MACHINE, 0, F(rom_l), NULL, 0, 0, NULL, "low ROM half (U26L), with rom-h"},
     {"cpu", CFG_ENUM, CFG_MACHINE, 0, F(cpu), "68000|68010", 0, 0, "--cpu 68000|68010",
      "processor (68000 = 7.5 MHz, 68010 = 15 MHz)"},
@@ -39,7 +43,8 @@ static const cfg_setting tab[] = {
      "--smartwatch-time \"Y-M-D H:M:S\"", "start the SmartWatch at this time, not the host's (1980 to\n2079)"},
     {"fd0", CFG_PATH, CFG_MEDIA, CFG_LIVE, F(disk[0]), "empty", 0, 0, "--fd0 IMG --fd1 IMG",
      "floppy images for the SSDCC card (/f0, /f1; 1 KB blocks); a name\n"
-     "ending .ds80 is a ZRDOS CP/M disk, for the Z80 level (--ssdcc-rom)"},
+     "ending .ds80 is a ZRDOS CP/M disk, for the Z80 level (--ssdcc-rom);\n"
+     "a .gz or .zip image is unpacked into memory and changes are lost at exit"},
     {"fd1", CFG_PATH, CFG_MEDIA, CFG_LIVE, F(disk[1]), "empty", 0, 0, NULL, "SSDCC floppy unit 1 (/f1)"},
     {"ssdcc-irq", CFG_INT, CFG_MACHINE, 0, F(ssdcc_irq), NULL, 0, 7, "--ssdcc-irq LEVEL",
      "link the SSDCC's EIRQ1 to this 68000 level (1, 5, 6 or 7; Minix\n"
@@ -345,6 +350,7 @@ int config_cli(emu_config *c, int argc, char **argv, int i, char *err, size_t n)
 bool config_check(const emu_config *c, char *err, size_t n)
 {
     if (!c->rom_h != !c->rom_l) { snprintf(err, n, "give both rom-h and rom-l"); return false; }
+    if (c->rom && c->rom_h) { snprintf(err, n, "give rom or rom-h and rom-l, not both"); return false; }
     if (c->memory_board == 0 && c->ram_exp > 0) {
         snprintf(err, n, "memory-board off needs ram-exp 0 (the expansion RAM is on that board)");
         return false;
@@ -404,7 +410,8 @@ void config_usage(FILE *f)
                 "V4.7x (or scsidvr.mrd, xscsidvr.mrd) serves ID 0 as /s0-/s3 and\n"
                 "ID 1 as /x0-/x3. "
                 "Images are written in place; make them read only to\n"
-                "protect them";
+                "protect them. A .gz or .zip image is unpacked into memory and\n"
+                "changes are lost at exit";
         size_t ul = strlen(use);
         fprintf(f, "  %s%*s", use, ul < 27 ? (int)(28 - ul) : 2, "");
         for (const char *p = h; *p;) {

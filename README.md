@@ -56,7 +56,10 @@ The emulator has a ROM built in: 1616/OS V4.7x, rebuilt from the V4.7a
 source Andrew Morton published, with fixes (see
 [builtin-rom/README.md](builtin-rom/README.md)). Andrew Morton agreed to it
 being included. To run another ROM, such as the 1991 V4.5a, give its two
-halves with `--rom-h` (U25, even addresses) and `--rom-l` (U26, odd).
+halves with `--rom-h` (U25, even addresses) and `--rom-l` (U26, odd), or give
+the zip that holds them with `--rom` (for example `--rom 1616os_v45.zip`).
+Floppy and SCSI images can be given as `.zip` or `.gz` files; they are
+unpacked into memory, and changes to them are lost at exit.
 
 ## Software and disk images
 

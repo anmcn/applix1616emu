@@ -34,6 +34,15 @@ void bus_init(int expansion_mb)
     memset(onboard, 0, sizeof onboard);
 }
 
+bool bus_load_rom_archive(const char *path)
+{
+    static u8 h[ROM_SIZE / 2], l[ROM_SIZE / 2];
+    char err[512];
+    if (!arc_read_rom(path, h, l, err, sizeof err)) { fprintf(stderr, "%s\n", err); return false; }
+    bus_load_rom_data(h, l);
+    return true;
+}
+
 void bus_load_rom_data(const u8 *h, const u8 *l)
 {
     for (u32 i = 0; i < ROM_SIZE / 2; i++) {
@@ -44,13 +53,14 @@ void bus_load_rom_data(const u8 *h, const u8 *l)
 
 bool bus_load_rom(const char *high_path, const char *low_path)
 {
-    u8 *h = malloc(ROM_SIZE / 2), *l = malloc(ROM_SIZE / 2);
-    FILE *fh = fopen(high_path, "rb"), *fl = fopen(low_path, "rb");
-    bool ok = h && l && fh && fl && fread(h, 1, ROM_SIZE / 2, fh) == ROM_SIZE / 2 &&
-              fread(l, 1, ROM_SIZE / 2, fl) == ROM_SIZE / 2;
+    /* Each half is a plain file or a .gz (or a .zip holding it alone). */
+    char err[512];
+    size_t nh = 0, nl = 0;
+    u8 *h = arc_read_file(high_path, &nh, err, sizeof err), *l = h ? arc_read_file(low_path, &nl, err, sizeof err) : NULL;
+    bool ok = h && l && nh == ROM_SIZE / 2 && nl == ROM_SIZE / 2;
+    if (!h || !l) fprintf(stderr, "%s\n", err);
+    else if (!ok) fprintf(stderr, "ROM halves are %zu and %zu bytes, not %d\n", nh, nl, ROM_SIZE / 2);
     if (ok) bus_load_rom_data(h, l);
-    if (fh) fclose(fh);
-    if (fl) fclose(fl);
     free(h);
     free(l);
     return ok;
