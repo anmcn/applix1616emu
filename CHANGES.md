@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+- `disklib fsck` no longer reports an empty file's block map block as lost, so
+  `--fix` no longer frees it. Images repaired with `--fix` that had empty
+  files may have a block in use twice; `disklib fsck` now reports this.
+- `disklib mkfs` and `put` give an empty file a block map block, as 1616/OS
+  does. Before, `fscheck` on the machine offered to remove such files.
+
 ## 1.0.1
 
 - The built-in V4.7x is rebuilt with a compiler that keeps to the 68000's

@@ -105,11 +105,14 @@ block map and blocks, and the bitmap against what the files own. It exits 1
 for an error: a block outside the disk, a block claimed by two files
 (cross-linked), a block a file owns that the bitmap calls free, or a
 directory or block map that does not fit the disk. A block marked used that
-no file owns is only a warning (a001 has one). A small file whose first blocks
-are listed in its directory entry still has a block map block, which the OS
-allocates and `fscheck` counts as the file's; `fsck` counts it too. The
-1616/OS command `fscheck` does a similar job on the machine itself, much more
-slowly (it searches every file for every block).
+no file owns is only a warning (a001 has one). Every file has a block map
+block, which the OS allocates and `fscheck` counts as the file's, even a small
+file whose blocks are listed in its directory entry and an empty file; `fsck`
+counts it too. An empty file without one is a warning: `fscheck` offers to
+remove such a file. `mkfs` and `put` give empty files a block map block, as
+the OS does. The 1616/OS command `fscheck` does a similar job on the machine
+itself. Up to V1.4 it was much slower (it searched every file for every
+block); the starter disk has V1.5a, which is not.
 
 To repair the bitmap, stop the emulator, then:
 

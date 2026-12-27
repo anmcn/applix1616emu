@@ -38,9 +38,10 @@ fsck
       Warnings                 blocks marked used that nothing owns (lost),
                                names that differ only in case, odd root block
                                fields.
-    It prints the first 20 messages of each kind; -v prints all. A small
-    file's block map block counts as owned (the OS keeps one for every file,
-    as fscheck does).
+    It prints the first 20 messages of each kind; -v prints all. Every
+    file's block map block counts as owned, a small or empty file's too (the OS
+    keeps one for every file, as fscheck does); an empty file without one is a
+    warning, as fscheck offers to remove it.
 
 mrd list|add|remove
     The memory resident drivers in /mrdrivers (a 124-byte header, then each
@@ -706,6 +707,15 @@ def fsck_disk(d, full=False):
                     continue
                 n = (c.size + BLK - 1) // BLK
                 if n == 0:
+                    # The OS gives an empty file a block map block too (creat
+                    # allocates it and a truncate keeps it); fscheck counts it.
+                    if c.bmb == 0:
+                        warns.append(f"{p}: an empty file with no block map block "
+                                     "(fscheck offers to remove it)")
+                    elif c.bmb >= nb:
+                        errs.append(f"{p}: its block map block {c.bmb} is not on the disk")
+                    else:
+                        claim(c.bmb, f"{p} (block map)")
                     continue
                 if n >= nb:
                     errs.append(f"{p}: size {c.size} is more than the disk holds")
@@ -971,7 +981,7 @@ def build_fs(src, nblocks, volume, mtime=None, boot=None, loads=None, keep_case=
                 with open(p, "rb") as f:
                     data = f.read()
                 nb = (len(data) + BLK - 1) // BLK
-                bmb = 0
+                bmb = 0 if nb else alloc(1)  # an empty file has a block map block too
                 if nb:
                     nmap = (nb - 1) // 512 + 1
                     bmb = alloc(nmap)
@@ -1173,8 +1183,8 @@ class Writer:
         if e.is_dir:
             return list(range(e.bmb, e.bmb + e.size))
         n = (e.size + BLK - 1) // BLK
-        if n == 0:
-            return []
+        if n == 0:  # an empty file keeps its block map block
+            return [e.bmb] if 0 < e.bmb < self.nb else []
         if e.size <= MAXFFSIZE and e.statbits & HASFFB and e.magic == V4_2MAGIC and e.ffblocks[0] > 7:
             return list(e.ffblocks[:n]) + [e.bmb]
         nmap = (e.size - 1) // (BLK * 512) + 1
@@ -1236,6 +1246,11 @@ class Writer:
             for i, blk in enumerate(blocks):
                 chunk = content[i * BLK:(i + 1) * BLK]
                 self.data[blk * BLK:(blk + 1) * BLK] = chunk + bytes(BLK - len(chunk))
+        if not n:  # an empty file has a block map block too, as the OS makes it
+            bmb = self.alloc_run(1)
+            if bmb is None:
+                raise FsError(f"{name}: the disk is full")
+            self.data[bmb * BLK:(bmb + 1) * BLK] = bytes(BLK)
         self.add(dr, self.entry(name, self.stamp(mtime), len(content), 0, bmb, load))
         self.stats["files"] += 1
 

@@ -369,6 +369,25 @@ for n in 1 2 3 4; do
     python3 tools/disklib.py fsck "$T/fsck$n.img" >/dev/null && { echo "FAIL disklib fsck: damage $n not found"; exit 1; }
 done
 echo "ok   disk library: mkfs from a host tree, read back; fsck clean and four kinds of damage"
+# An empty file has a block map block, as the OS gives it (creat allocates one,
+# a truncate keeps it): mkfs and put allocate it, fsck counts it, rm frees it.
+mkdir -p "$T/empty" && : > "$T/empty/e1" && : > "$T/e2"
+python3 tools/disklib.py mkfs "$T/empty.img" "$T/empty" --blocks 800 >/dev/null &&
+    python3 tools/disklib.py put "$T/empty.img" "$T/e2" / >/dev/null ||
+    { echo "FAIL disklib: making an image with empty files"; exit 1; }
+python3 - "$T/empty.img" <<'PY' || { echo "FAIL disklib: an empty file has no block map block"; exit 1; }
+import sys
+sys.path.insert(0, "tools")
+import disklib as D
+d = D.Disk(open(sys.argv[1], "rb").read())
+sys.exit(0 if all(d.lookup(n).bmb for n in ("/E1", "/e2")) else 1)
+PY
+python3 tools/disklib.py fsck "$T/empty.img" | grep -q ": clean$" ||
+    { echo "FAIL disklib fsck: an empty file's block map block counted as lost"; exit 1; }
+python3 tools/disklib.py rm "$T/empty.img" /e2 >/dev/null &&
+    python3 tools/disklib.py fsck "$T/empty.img" | grep -q ": clean$" ||
+    { echo "FAIL disklib rm: an empty file's block map block not freed"; exit 1; }
+echo "ok   disk library: empty files have a block map block (mkfs, put, fsck, rm)"
 
 # 7. Memory board SCSI (docs/emulator-design.md, "Memory board SCSI"): build a
 # two-partition drive with disklib mkscsi, install the scsidvr MRD from the A86
