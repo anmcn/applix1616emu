@@ -10,8 +10,8 @@ of the 128 KB image, as the board's two 64 KB EPROMs hold them:
 
 | File | Socket | Addresses | SHA-256 |
 |---|---|---|---|
-| `1616_U25H.rom` | U25 | even (D8-D15) | `d78144441d368835d9b0d550f9565c0d4cae12bc7e0be03a3cc3918d138738e4` |
-| `1616_U26L.rom` | U26 | odd (D0-D7) | `57676f25524a8f247ebdf01cb380bffc449c5a53bea4292213d4c95daa85d323` |
+| `1616_U25H.rom` | U25 | even (D8-D15) | `0ea42a0f85d8d2cecfe145409596db77429c662ea570b63a4f74deef0d799fda` |
+| `1616_U26L.rom` | U26 | odd (D0-D7) | `400dbc90ab34588b9bd0d5c18171eaebb7442ef13a377e85e718a9214cd9ad8c` |
 
 To replace them with a new build, run `tools/build.sh` in the 1616/OS tree,
 then `tools/update-rom.sh` here (it copies the build from `../os47` and

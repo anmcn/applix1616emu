@@ -1014,3 +1014,16 @@ if [ -f "$A86" ] && [ -f "$A26" ] && [ -f "$B176" ]; then
 else
     echo "skip save-image test (A86, A26 or B176 zip not present)"
 fi
+
+# 22. Filename completion (Tab in the line editor): words with no match, one
+# with the letter p (V4.7x up to 1.0.1 freed an unset pointer: the low byte of
+# the "/" string's address is $70), a device (/rd), and real completions in
+# the current directory and after a path (os-defects D11).
+TAB=$(printf '\t')
+TAB_KEYS="cd /rd\\nmacpic$TAB\\nprog$TAB\\n/rd$TAB\\necho >/rd/macpicfile\\nmacp$TAB >sa: }sa:\\n"
+TAB_KEYS="${TAB_KEYS}type /rd/macp$TAB >sa:\\necho tab-done >sa:\\n"
+timeout 120 $EMU --headless --ram-exp 0 --seconds 30 --keys-at 8 --serial-a "file:$T/tab.txt" --keys "$TAB_KEYS" \
+    >/dev/null 2>&1
+grep -q 'tab-done' "$T/tab.txt" || { echo "FAIL tab: the shell did not get through the Tab words"; exit 1; }
+grep -q 'macpicfile' "$T/tab.txt" || { echo "FAIL tab: macp and Tab did not complete to macpicfile"; exit 1; }
+echo "ok   tab: completion after macpic, prog and /rd, and of macp and /rd/macp"

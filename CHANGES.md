@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- In the built-in V4.7x, Tab (filename completion) after some words, such
+  as `macpic`, no longer prints a `freemem` error or hangs the machine.
+
 - Floppy and SCSI disk images can be given as `.zip` or `.gz` files, such as
   the zips of the disk collection. They are unpacked into memory: the
   emulator warns at start-up that changes to them are lost at exit, unless

@@ -184,6 +184,26 @@ not depend on across the call.
 - **Status:** fixed in V4.7x: `delete(fwd_fnw(cur_ptr, 0) - cur_ptr)`.
 - **Suggested fix:** as in V4.7x.
 
+## D11: Tab completion frees an unset pointer
+
+- **Where:** `leditor.c`, the `CTL('I')` case of the line editor, which
+  splits the word at the cursor into a directory and a file name. The third
+  test is `else if (!index(dirname, "/"))`: it passes the address of the
+  string `"/"` where the character `'/'` was meant, so `index` looks for
+  that address's low byte. The last test, `else if (*dirname == 0)`, can
+  never be true, as the first branch handles an empty word.
+- **Effect:** a word with no `/` that holds that byte, and a word that is
+  `/` and a name (`/rd`), take none of the branches. `filename` is left
+  unset, and the editor uses it and frees it: "freemem: address 0x3C5C0033
+  not a 32 byte multiple" on one machine, a hang here. In V4.7x up to
+  1.0.1 the byte is `$70`, `p`, so Tab after `macpic` or `prog` failed and
+  after `dir` it did not.
+- **Versions:** the V4.7a source. V4.5a did not fail on the same words, as
+  its string is elsewhere; its code has not been checked.
+- **Status:** fixed in V4.7x: `index(dirname, '/')`, and a word that is `/`
+  and a name returns with nothing completed. Test 22 in `tests/run.sh`.
+- **Suggested fix:** as in V4.7x.
+
 ## Open items
 
 - Each new defect should get an entry here, with the source location, what a
